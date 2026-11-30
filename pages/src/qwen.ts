@@ -1,4 +1,3 @@
-import { deliveryFor } from './playbackClips'
 import { VOICE_PROFILES } from './voiceCatalog'
 
 export const voiceEngines = ['auto', 'natural', 'qwen', 'device'] as const
@@ -7,6 +6,7 @@ export const permitsDeviceSpeech = (engine: typeof voiceEngines[number]) => engi
 export const qwenVoices = VOICE_PROFILES
 export const DEFAULT_QWEN_VOICE = qwenVoices[0]
 export const QWEN_BATCH_SENTENCES = 10
+export const QWEN_UTTERANCE_CHARACTERS = 290
 export type QwenVoice = typeof qwenVoices[number]
 
 export const qwenLocalUrl = 'http://127.0.0.1:8776/'
@@ -51,7 +51,13 @@ export async function waitForQwen(signal: AbortSignal, loading: () => void) {
 export function qwenDirection(text: string) {
   if (/^[\s“"‘']*choo[\s-]+choo\b/i.test(text)) return 'train'
   if (/^[\s“"‘']*tuck\. tuck\b/i.test(text)) return 'knock'
-  return deliveryFor(text)
+  // A tag directly following dialogue can shape that quote. A description
+  // elsewhere in the sentence shouldn't change the narrator's delivery.
+  const attribution = /["“][^"“”]+["”]\s*[,;]?\s*((?:[\p{L}'’-]+\s+){0,4}(?:whispered|said softly|said angrily|shouted|snapped|yelled|said sadly|said through tears|sobbed))\b/iu.exec(text)?.[1]
+  if (/\b(?:whispered|said softly)$/i.test(attribution ?? '')) return 'quiet'
+  if (/\b(?:said angrily|shouted|snapped|yelled)$/i.test(attribution ?? '')) return 'emphatic'
+  if (/\b(?:said sadly|said through tears|sobbed)$/i.test(attribution ?? '')) return 'sad'
+  return 'plain'
 }
 
 async function renderRequest(path: string, payload: object, signal: AbortSignal) {

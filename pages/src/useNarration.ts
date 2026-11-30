@@ -3,7 +3,7 @@ import { batchUtterances, delivery, deliveryFor, FIRST_BATCH_SIZE, makeClip, nar
 import { profileKey } from './accounts'
 import { usePreference } from './readerPreferences'
 import { naturalSpeaker, naturalVoiceChoices, type NaturalVoice, type NaturalVoiceChoice } from './voiceCatalog'
-import { DEFAULT_QWEN_VOICE, onQwenCompanion, permitsDeviceSpeech, QWEN_BATCH_SENTENCES, qwenDirection, qwenVoices, renderQwenBatch, voiceEngines, waitForQwen, type QwenVoice } from './qwen'
+import { DEFAULT_QWEN_VOICE, onQwenCompanion, permitsDeviceSpeech, QWEN_BATCH_SENTENCES, QWEN_UTTERANCE_CHARACTERS, qwenDirection, qwenVoices, renderQwenBatch, voiceEngines, waitForQwen, type QwenVoice } from './qwen'
 import { balanceSpeech, stretchSpeech } from './narrationAudio'
 import { createWordAligner, utteranceWords } from './wordAlignment'
 import { wordAt, wordRanges, type TimedWord } from './wordTiming'
@@ -504,7 +504,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
             elapsedAudio += samples.length / sampleRate
           }
           if (qwenSession) {
-            const utterances = batchUtterances(sentences, 250, qwenDirection, 5)
+            const utterances = batchUtterances(sentences, QWEN_UTTERANCE_CHARACTERS, qwenDirection)
             for (let start = 0; start < utterances.length; start += 3) {
               if (!stillHere()) return null
               const group = utterances.slice(start, start + 3)
@@ -514,7 +514,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
               for (const [index, item] of group.entries()) {
                 sampleRate = decoded[index].sampleRate
                 const samples = trimAudioPadding(decoded[index].getChannelData(0), sampleRate)
-                balanceSpeech(samples, item.direction === 'quiet' ? .078 : .115)
+                balanceSpeech(samples, item.direction === 'quiet' ? .101 : .115, sampleRate)
                 add(samples, item.ranges)
               }
             }

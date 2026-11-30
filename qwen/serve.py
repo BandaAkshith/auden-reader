@@ -24,18 +24,19 @@ ORIGINS = {
 }
 MODEL = 'mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-4bit'
 VOICE_PROFILES = {
-    'Deep Voice': ('Ryan', 'Use a rich, low male register and a resonant, measured delivery.'),
-    'Bass Voice': ('Uncle_Fu', 'Speak English with a very warm, full-bodied male bass and a smooth delivery.'),
-    'Manly Voice': ('Aiden', 'Use a mature male voice with a strong, confident delivery and clear articulation.'),
+    'Deep Voice': ('Ryan', 'Use your natural lower register.'),
+    'Bass Voice': ('Uncle_Fu', 'Use your natural warm bass tone.'),
+    'Manly Voice': ('Aiden', 'Use your natural mature speaking voice.'),
 }
 DIRECTIONS = {
     'plain': '',
-    'quiet': 'Use an intimate, hushed delivery for the quoted words.',
-    'emphatic': 'Emphasize the quoted words with controlled anger.',
-    'sad': 'Read the quoted words with restrained sorrow.',
-    'train': 'Voice the opening choo-choo as a playful imitation of a steam train, then read the narration naturally.',
-    'knock': 'Voice the opening sound as two short, distinct taps imitating a knock on a wooden door.',
+    'quiet': 'Soften only the quoted words slightly, keeping them clear.',
+    'emphatic': 'Give only the quoted words a little extra emphasis at the same volume.',
+    'sad': 'Soften only the quoted words with a touch of warmth.',
+    'train': 'Give the opening choo-choo a brief train-like rhythm, then continue in the same speaking voice.',
+    'knock': 'Speak the opening sound as two short, light taps, then continue in the same speaking voice.',
 }
+NARRATION_TEMPERATURE = 0.4
 executor = ThreadPoolExecutor(max_workers=1)
 slots = BoundedSemaphore(2)
 rendered_audio = OrderedDict()
@@ -57,8 +58,9 @@ def load():
 
 def voice_instruction(voice, direction, speed):
     speaker, profile = VOICE_PROFILES[voice]
-    baseline = 'Narrate naturally with a steady accent, register and volume.'
-    instruction = ' '.join(part for part in (profile, baseline, DIRECTIONS[direction]) if part)
+    baseline = ('Read English prose in a clear, conversational audiobook voice. '
+                'Keep an even pace, tone and volume, with light emphasis and short, natural pauses.')
+    instruction = ' '.join(part for part in (baseline, profile, DIRECTIONS[direction]) if part)
     if speed < 0.95:
         instruction += ' Read at a relaxed pace.'
     elif speed > 1.05:
@@ -80,7 +82,7 @@ def pcm_bytes(audio):
 
 def render_piece(model, text, speaker, instruction, depth=0):
     token_limit = token_budget(text)
-    for temperature in (0.55, 0.7):
+    for temperature in (NARRATION_TEMPERATURE, 0.55):
         pcm = bytearray()
         tokens = 0
         for result in model.generate_custom_voice(
@@ -133,7 +135,7 @@ def narrate_batch(model, items, voice, speed):
                     [key[-2] for key in group],
                     voices=[missing[key][0] for key in group],
                     instructs=[missing[key][1] for key in group],
-                    lang_code='english', max_tokens=limit, temperature=0.55,
+                    lang_code='english', max_tokens=limit, temperature=NARRATION_TEMPERATURE,
                 ):
                     if result.samples and 0 < result.token_count < limit:
                         results[group[result.sequence_idx]] = pcm_bytes(result.audio)
