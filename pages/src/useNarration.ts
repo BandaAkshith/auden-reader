@@ -3,8 +3,8 @@ import { batchUtterances, delivery, deliveryFor, FIRST_BATCH_SIZE, makeClip, nar
 import { profileKey } from './accounts'
 import { usePreference } from './readerPreferences'
 import { naturalSpeaker, naturalVoiceChoices, type NaturalVoice, type NaturalVoiceChoice } from './voiceCatalog'
-import { createQwenRenderQueue, DEFAULT_QWEN_VOICE, onQwenCompanion, permitsDeviceSpeech, QWEN_BATCH_SENTENCES, QWEN_BUFFER_SECONDS, QWEN_OPENING_CHARACTERS, QWEN_READY_CLIPS, QWEN_UTTERANCE_CHARACTERS, qwenDirection, qwenVoices, voiceEngines, waitForQwen, type QwenVoice } from './qwen'
-import { balanceSpeech, stretchSpeech } from './narrationAudio'
+import { createQwenRenderQueue, DEFAULT_QWEN_VOICE, onQwenCompanion, permitsDeviceSpeech, QWEN_BATCH_SENTENCES, QWEN_BUFFER_SECONDS, QWEN_DIRECTION, QWEN_OPENING_CHARACTERS, QWEN_READY_CLIPS, QWEN_UTTERANCE_CHARACTERS, qwenVoices, voiceEngines, waitForQwen, type QwenVoice } from './qwen'
+import { levelQwenSpeech, stretchSpeech } from './narrationAudio'
 import { createWordAligner, utteranceWords } from './wordAlignment'
 import { wordAt, wordRanges, type TimedWord } from './wordTiming'
 
@@ -325,6 +325,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
     const cached = stretched.current.get(original)
     if (cached?.rate === rate) return cached.buffer
     const samples = stretchSpeech(original.getChannelData(0), original.sampleRate, rate)
+    if (engine === 'qwen') levelQwenSpeech(samples, original.sampleRate)
     const buffer = context.current!.createBuffer(1, samples.length, original.sampleRate)
     buffer.getChannelData(0).set(samples)
     stretched.current.set(original, { rate, buffer })
@@ -476,7 +477,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
       const { naturalVoice: chosenNatural, qwenVoice: chosenQwen } = config.current
       const parts = 'parts' in clip ? clip.parts : [clip]
       const original = parts.map(part => part.text)
-      const sentences = preview ? [sample] : parts.map(part => {
+      const sentences = preview ? [sample] : qwen ? original : parts.map(part => {
         const index = part.point.index
         const nearby = passages[index].slice(Math.max(0, part.point.offset - 100), part.end + 180)
         return spokenText(part.text, nearby + ' ' + (passages[index + 1]?.slice(0, 120) || ''))
@@ -509,15 +510,15 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
             elapsedAudio += samples.length / sampleRate
           }
           if (renderQwen) {
-            const utterances = batchUtterances(sentences, QWEN_UTTERANCE_CHARACTERS, qwenDirection)
+            const utterances = batchUtterances(sentences, QWEN_UTTERANCE_CHARACTERS, () => QWEN_DIRECTION)
             const waves = await renderQwen(utterances.map(({ text, direction }) => ({ text, direction })), chosenQwen, visible)
             if (!stillHere()) return null
             const decoded = await Promise.all(waves.map(wav => ctx.decodeAudioData(wav)))
             for (const [index, item] of utterances.entries()) {
               sampleRate = decoded[index].sampleRate
               const samples = trimAudioPadding(decoded[index].getChannelData(0), sampleRate)
-              balanceSpeech(samples, item.direction === 'quiet' ? .101 : .115, sampleRate)
               add(samples, item.ranges)
+              levelQwenSpeech(samples, sampleRate)
             }
           } else {
             for (const item of batchUtterances(sentences, 220, deliveryFor)) {

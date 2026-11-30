@@ -66,17 +66,7 @@ export async function qwenAlignmentLogits(samples: Float32Array, signal: AbortSi
   return { values: new Float32Array(audio, 8), frames, width }
 }
 
-export function qwenDirection(text: string) {
-  if (/^[\s“"‘']*choo[\s-]+choo\b/i.test(text)) return 'train'
-  if (/^[\s“"‘']*tuck\. tuck\b/i.test(text)) return 'knock'
-  // A tag directly following dialogue can shape that quote. A description
-  // elsewhere in the sentence shouldn't change the narrator's delivery.
-  const attribution = /["“][^"“”]+["”]\s*[,;]?\s*((?:[\p{L}'’-]+\s+){0,4}(?:whispered|said softly|said angrily|shouted|snapped|yelled|said sadly|said through tears|sobbed))\b/iu.exec(text)?.[1]
-  if (/\b(?:whispered|said softly)$/i.test(attribution ?? '')) return 'quiet'
-  if (/\b(?:said angrily|shouted|snapped|yelled)$/i.test(attribution ?? '')) return 'emphatic'
-  if (/\b(?:said sadly|said through tears|sobbed)$/i.test(attribution ?? '')) return 'sad'
-  return 'plain'
-}
+export const QWEN_DIRECTION = 'plain'
 
 async function renderRequest(path: string, payload: object, signal: AbortSignal) {
   const request = () => bridge(path, {
@@ -100,7 +90,7 @@ async function renderRequest(path: string, payload: object, signal: AbortSignal)
   return request()
 }
 
-type QwenUtterance = { text: string; direction: ReturnType<typeof qwenDirection> }
+type QwenUtterance = { text: string; direction: typeof QWEN_DIRECTION }
 
 async function renderQwenBatch(items: QwenUtterance[], voice: QwenVoice, signal: AbortSignal, batchAvailable: boolean) {
   const single = async (item: QwenUtterance) => (await renderRequest('/narrate', { ...item, voice, speed: 1 }, signal)).arrayBuffer()

@@ -17,7 +17,7 @@ try {
 
   const { paginate, bookStructure } = await import(pathToFileURL(join(temporary, 'readingLayout.mjs')))
   const { makeClip, nextReadable, narrationBatch, batchUtterances, positionInClip, spokenText, deliveryFor, trimAudioPadding, FIRST_BATCH_SIZE, SUBSEQUENT_BATCH_SIZE, TARGET_READY_BUFFER_BATCHES } = await import(pathToFileURL(join(temporary, 'playbackClips.mjs')))
-  const { createQwenRenderQueue, DEFAULT_QWEN_VOICE, permitsDeviceSpeech, QWEN_BATCH_SENTENCES, QWEN_OPENING_CHARACTERS, QWEN_UTTERANCE_CHARACTERS, qwenDirection, qwenVoices, voiceEngines } = await import(pathToFileURL(join(temporary, 'qwen.mjs')))
+  const { createQwenRenderQueue, DEFAULT_QWEN_VOICE, permitsDeviceSpeech, QWEN_BATCH_SENTENCES, QWEN_OPENING_CHARACTERS, QWEN_UTTERANCE_CHARACTERS, QWEN_DIRECTION, qwenVoices, voiceEngines } = await import(pathToFileURL(join(temporary, 'qwen.mjs')))
   assert.deepEqual(voiceEngines.filter(permitsDeviceSpeech), ['auto', 'device'])
   const passages = ['Chapter 1: Arrival', 'Part I: The Harbor', 'A long line with words in it. '.repeat(90),
     'Chapter 2: Departure', 'Part II: The Coast', 'Then the ship left. '.repeat(80), 'Afterword', 'Appendix']
@@ -111,7 +111,7 @@ try {
     after = clip.next
   }
   assert.equal(rebuiltOpening, longSentence)
-  assert.deepEqual(batchUtterances(Array(10).fill('The lamp glowed.'), QWEN_UTTERANCE_CHARACTERS, qwenDirection).map(item => item.ranges.length), [10])
+  assert.deepEqual(batchUtterances(Array(10).fill('The lamp glowed.'), QWEN_UTTERANCE_CHARACTERS, () => QWEN_DIRECTION).map(item => item.ranges.length), [10])
   assert.equal(narrationBatch(book, opening.next, skipTitle, 8).sentences, 3)
   const utterances = batchUtterances(opening.parts.map(part => part.text), 220, deliveryFor)
   assert(utterances.every(item => item.text.length <= 220))
@@ -124,14 +124,7 @@ try {
   assert.equal(spokenText('Chu chu!', 'The train left the station.'), 'Choo-choo!')
   assert.equal(spokenText('Tuk tuk.', 'She knocked on the door.'), 'Tuck. Tuck.')
   assert.equal(spokenText('Tuk tuk passed by.', 'We were stuck in traffic.'), 'Tuk tuk passed by.')
-  assert.equal(qwenDirection('Choo-choo! The train left.'), 'train')
-  assert.equal(qwenDirection('Tuck. Tuck. She knocked.'), 'knock')
-  assert.equal(qwenDirection(dialogue[2]), 'sad')
-  assert.equal(qwenDirection('“Easy,” she whispered.'), 'quiet')
-  assert.equal(qwenDirection('He shouted for his brother from the window.'), 'plain')
-  assert.equal(qwenDirection('The coach shouted while Mira read the sign marked “Station”.'), 'plain')
-  assert.equal(qwenDirection('“Go away,” he shouted.'), 'emphatic')
-  assert.equal(qwenDirection('The train left the station.'), 'plain')
+  assert.equal(QWEN_DIRECTION, 'plain')
   const originalFetch = globalThis.fetch
   let streamed
   globalThis.fetch = async (url, request) => {
@@ -157,7 +150,7 @@ try {
   signal.fill(.5, 350, 450)
   assert.equal(trimAudioPadding(signal, 1000).length, 235)
   assert.equal(trimAudioPadding(new Float32Array(100), 1000).length, 100)
-  const { stretchSpeech, balanceSpeech } = await import(pathToFileURL(join(temporary, 'narrationAudio.mjs')))
+  const { stretchSpeech, levelQwenSpeech, QWEN_SPEECH_RANGE_DB, QWEN_SPEECH_WINDOW_SECONDS } = await import(pathToFileURL(join(temporary, 'narrationAudio.mjs')))
   const sampleRate = 24_000
   const pitch = 145
   const tone = Float32Array.from({ length: sampleRate }, (_, i) => .1 * Math.sin(i * 2 * Math.PI * pitch / sampleRate))
@@ -170,18 +163,24 @@ try {
     assert(Math.abs(cycles * sampleRate / stretched.length - pitch) < 5)
     assert(stretched.every(Number.isFinite))
   }
-  const quiet = new Float32Array(480).fill(.095)
-  balanceSpeech(quiet, .115, sampleRate)
-  assert(Math.abs(quiet[0] - .115) < .001)
-  const sharp = Float32Array.of(.99, .08, .09)
-  balanceSpeech(sharp, .115, sampleRate)
-  assert(sharp[0] <= .9801)
-  const uneven = new Float32Array(sampleRate * 3)
-  uneven.fill(.24, 0, sampleRate)
-  uneven.fill(.065, sampleRate * 2)
-  balanceSpeech(uneven, .115, sampleRate)
-  assert(uneven[sampleRate / 2] / uneven[sampleRate * 2.5] < .24 / .065)
-  assert.equal(uneven[sampleRate * 1.5], 0)
+  const speechWindow = Math.round(QWEN_SPEECH_WINDOW_SECONDS * sampleRate)
+  const speechFrames = [.022, .86, .05, 0, .33, .014, .5]
+  function speechLevel(frame) {
+    return 10 * Math.log10(frame.reduce((sum, sample) => sum + sample ** 2, 0) / frame.length)
+  }
+  const waveform = Float32Array.from({ length: speechWindow * speechFrames.length }, (_, i) =>
+    speechFrames[Math.floor(i / speechWindow)] * Math.sin(i * .07))
+  const before = waveform.slice()
+  levelQwenSpeech(waveform, sampleRate)
+  assert.equal(waveform.length, before.length, 'Leveling must preserve timing')
+  const levels = speechFrames.flatMap((amplitude, index) => {
+    const frame = waveform.subarray(index * speechWindow, (index + 1) * speechWindow)
+    if (amplitude) return [speechLevel(frame)]
+    assert(frame.every(value => value === 0), 'Leveling must keep silence silent')
+    return []
+  })
+  assert(Math.max(...levels) - Math.min(...levels) <= QWEN_SPEECH_RANGE_DB)
+  assert(waveform.every(value => Math.abs(value) < .961))
   const { acousticWord, forcedWordSpans, wordAt, wordRanges, wordStartAt } = await import(pathToFileURL(join(temporary, 'wordTiming.mjs')))
   const { utteranceWords } = await import(pathToFileURL(join(temporary, 'wordAlignment.mjs')))
   assert.deepEqual(wordRanges('“We’re ready.”').map(word => word.text), ['We’re', 'ready'])

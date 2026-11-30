@@ -40,77 +40,72 @@ export function stretchSpeech(input: Float32Array, sampleRate: number, speed: nu
   return output
 }
 
-// Match voiced loudness across clips and gently tame unusually loud phrases.
-// Smooth the gain through the waveform so the timing and pauses stay intact.
-export function balanceSpeech(samples: Float32Array, target: number, sampleRate: number) {
-  const blockSize = Math.max(1, Math.round(sampleRate * .18))
-  const blocks = Math.ceil(samples.length / blockSize)
-  const energies = new Float64Array(blocks)
-  const counts = new Uint32Array(blocks)
-  let energy = 0
-  let audible = 0
-  let peak = 0
-  for (let i = 0; i < samples.length; i++) {
-    const sample = samples[i]
-    const magnitude = Math.abs(sample)
-    peak = Math.max(peak, magnitude)
-    if (magnitude < .012) continue
-    const squared = sample * sample
-    const block = Math.floor(i / blockSize)
-    energies[block] += squared
-    counts[block]++
-    energy += squared
-    audible++
-  }
-  if (!audible) return
-  const rms = Math.sqrt(energy / audible)
-  const gain = Math.min(.98 / peak, Math.max(.74, Math.min(1.28, target / rms)))
-  const limit = .98 / peak
-  const levels = energies.map((_, block) => {
-    const start = Math.max(0, block - 1)
-    const end = Math.min(blocks - 1, block + 1)
-    let windowEnergy = 0
-    let windowCount = 0
-    for (let i = start; i <= end; i++) {
-      windowEnergy += energies[i]
-      windowCount += counts[i]
+export const QWEN_SPEECH_WINDOW_SECONDS = .24
+export const QWEN_SPEECH_RANGE_DB = 1
+const speechTarget = .085
+const peakCeiling = .96
+
+// Use short voiced windows for level matching. Silence and the shape of
+// individual speech sounds are preserved. A short ramp avoids clicks at joins.
+export function levelQwenSpeech(samples: Float32Array, sampleRate: number) {
+  const frameSize = Math.max(1, Math.round(sampleRate * .01))
+  const framesPerWindow = Math.round(QWEN_SPEECH_WINDOW_SECONDS / .01)
+  const voiced = new Uint8Array(Math.ceil(samples.length / frameSize))
+  const levels: { start: number; end: number; count: number; gain: number }[] = []
+  for (let frame = 0; frame < voiced.length; frame += framesPerWindow) {
+    const start = frame * frameSize
+    const end = Math.min(samples.length, (frame + framesPerWindow) * frameSize)
+    let energy = 0
+    let count = 0
+    for (let n = frame; n < frame + framesPerWindow && n < voiced.length; n++) {
+      const from = n * frameSize
+      const to = Math.min(end, from + frameSize)
+      let power = 0
+      for (let i = from; i < to; i++) power += samples[i] ** 2
+      if (power < .008 ** 2 * (to - from)) continue
+      voiced[n] = 1
+      count += to - from
+      energy += power
     }
-    if (!windowCount) return gain
-    const localRms = Math.sqrt(windowEnergy / windowCount) * gain
-    const correction = Math.sqrt(target / localRms)
-    return Math.min(limit, gain * Math.max(.68, Math.min(1.16, correction)))
-  })
-  for (let i = 0; i < samples.length; i++) {
-    const position = Math.max(0, i / blockSize - .5)
-    const left = Math.floor(position)
-    const current = levels[left]
-    const next = levels[left + 1] ?? current
-    samples[i] *= current + (next - current) * (position - left)
+    levels.push({ start, end, count, gain: count ? speechTarget / Math.sqrt(energy / count) : 1 })
   }
 
-  // Calibrate both sides of a join against the same voiced level. Hold the
-  // adjustment through the measured phrase, then return smoothly to unity.
-  const edgeLength = Math.min(Math.floor(samples.length / 2), Math.round(sampleRate * 2))
-  function levelEdge(origin: number, step: number) {
-    let sum = 0
-    let count = 0
-    let measured = 0
-    for (; measured < edgeLength && count < sampleRate * .42; measured++) {
-      const sample = samples[origin + measured * step]
-      if (Math.abs(sample) < .012) continue
-      sum += sample * sample
-      count++
+  const ratio = 10 ** (QWEN_SPEECH_RANGE_DB / 40)
+  for (const [index, { start, end, count, gain }] of levels.entries()) {
+    if (!count) continue
+    const ramp = Math.max(1, Math.min(Math.round(sampleRate * .004), Math.floor((end - start) / 2)))
+    const left = levels[index - 1]?.count ? Math.min(gain, levels[index - 1].gain) : gain
+    const right = levels[index + 1]?.count ? Math.min(gain, levels[index + 1].gain) : gain
+
+    function apply(center: number, write: boolean) {
+      let power = 0
+      for (let i = start; i < end; i++) {
+        const fadeIn = (i - start) / ramp
+        const fadeOut = (end - 1 - i) / ramp
+        const scale = fadeIn < 1 ? left + (center - left) * fadeIn
+          : fadeOut < 1 ? right + (center - right) * fadeOut : center
+        const active = voiced[Math.floor(i / frameSize)]
+        const value = Math.max(-peakCeiling, Math.min(peakCeiling, samples[i] * (active ? scale : Math.min(1, scale))))
+        if (active) power += value * value
+        if (write) samples[i] = value
+      }
+      return Math.sqrt(power / count)
     }
-    if (count < sampleRate * .04) return
-    const correction = Math.max(.66, Math.min(1.42, target / Math.sqrt(sum / count)))
-    const hold = Math.min(measured, Math.floor(edgeLength * .65))
-    for (let i = 0; i < edgeLength; i++) {
-      const index = origin + i * step
-      const weight = 1 - Math.max(0, i - hold) / (edgeLength - hold)
-      const adjusted = samples[index] * (1 + (correction - 1) * weight)
-      samples[index] = Math.max(-.98, Math.min(.98, adjusted))
+
+    let center = gain
+    const rms = apply(center, false)
+    if (rms < speechTarget / ratio || rms > speechTarget * ratio) {
+      // An isolated loud onset can dominate a ramp's energy. Tighten the
+      // estimate using the same peak ceiling that will be used for playback.
+      let lo = rms < speechTarget ? center : 0
+      let hi = rms < speechTarget ? center * 16 : center
+      for (let step = 0; step < 12; step++) {
+        const probe = (lo + hi) / 2
+        if (apply(probe, false) < speechTarget) lo = probe
+        else hi = probe
+      }
+      center = (lo + hi) / 2
     }
+    apply(center, true)
   }
-  levelEdge(0, 1)
-  levelEdge(samples.length - 1, -1)
 }

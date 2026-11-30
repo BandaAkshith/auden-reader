@@ -30,15 +30,9 @@ VOICE_PROFILES = {
     'Bass Voice': ('Uncle_Fu', 'Use your natural warm bass tone.'),
     'Manly Voice': ('Aiden', 'Use your natural mature speaking voice.'),
 }
-DIRECTIONS = {
-    'plain': '',
-    'quiet': 'Soften only the quoted words slightly, keeping them clear.',
-    'emphatic': 'Give only the quoted words a little extra emphasis at the same volume.',
-    'sad': 'Soften only the quoted words with a touch of warmth.',
-    'train': 'Give the opening choo-choo a brief train-like rhythm, then continue in the same speaking voice.',
-    'knock': 'Speak the opening sound as two short, light taps, then continue in the same speaking voice.',
-}
-NARRATION_TEMPERATURE = 0.4
+# Older readers still send these labels. All passages use the same delivery.
+ACCEPTED_DIRECTIONS = {'plain', 'quiet', 'emphatic', 'sad', 'train', 'knock'}
+NARRATION_TEMPERATURE = 0.32
 executor = ThreadPoolExecutor(max_workers=1)
 slots = BoundedSemaphore(2)
 alignment_executor = ThreadPoolExecutor(max_workers=1)
@@ -81,11 +75,12 @@ def alignment_logits(session, body):
     return pack('<II', frames, width) + logits.astype('<f4', copy=False).tobytes()
 
 
-def voice_instruction(voice, direction, speed):
+def voice_instruction(voice, speed):
     speaker, profile = VOICE_PROFILES[voice]
-    baseline = ('Read English prose in a clear, conversational audiobook voice. '
-                'Keep an even pace, tone and volume, with light emphasis and short, natural pauses.')
-    instruction = ' '.join(part for part in (baseline, profile, DIRECTIONS[direction]) if part)
+    baseline = ('Read aloud like an even, neutral audiobook narrator. '
+                'Use the same speaking rate, pitch register and energy for every sentence and quote. '
+                'Keep punctuation pauses brief. Begin and end sentences at the same level.')
+    instruction = f'{baseline} {profile}'
     if speed < 0.95:
         instruction += ' Read at a relaxed pace.'
     elif speed > 1.05:
@@ -140,7 +135,7 @@ def model_pieces(model, texts, voices, instructions, temperature, limit, check_c
 
 def render_piece(model, text, speaker, instruction, check_cancelled, depth=0):
     token_limit = token_budget(text)
-    for temperature in (NARRATION_TEMPERATURE, 0.55):
+    for temperature in (NARRATION_TEMPERATURE, 0.4):
         check_cancelled()
         pcm = bytearray()
         tokens = 0
@@ -171,7 +166,7 @@ def wave_bytes(pcm, sample_rate):
 
 def narrate_batch(model, items, voice, speed, check_cancelled=lambda: None, on_ready=None):
     # Only the model executor accesses this cache. A restart clears it.
-    keys = [(voice, speed, text, direction) for text, direction in items]
+    keys = [(voice, speed, text) for text, _ in items]
     missing = {}
     ready = {}
     indices = {}
@@ -190,7 +185,7 @@ def narrate_batch(model, items, voice, speed, check_cancelled=lambda: None, on_r
             if key not in ready:
                 deliver(key, rendered_audio[key])
         else:
-            missing[key] = voice_instruction(voice, key[-1], speed)
+            missing[key] = voice_instruction(voice, speed)
     uncached = list(missing)
     for start in range(0, len(uncached), 3):
         check_cancelled()
@@ -202,11 +197,11 @@ def narrate_batch(model, items, voice, speed, check_cancelled=lambda: None, on_r
                 rendered_audio.popitem(last=False)
             deliver(key, audio)
         if len(group) > 1 and hasattr(model, 'batch_generate'):
-            limit = max(token_budget(key[-2]) for key in group)
+            limit = max(token_budget(key[-1]) for key in group)
             try:
                 for index, audio, count in model_pieces(
                     model,
-                    [key[-2] for key in group],
+                    [key[-1] for key in group],
                     [missing[key][0] for key in group],
                     [missing[key][1] for key in group],
                     NARRATION_TEMPERATURE, limit, check_cancelled,
@@ -222,7 +217,7 @@ def narrate_batch(model, items, voice, speed, check_cancelled=lambda: None, on_r
                 print(f'Qwen batched inference fell back to individual clips ({type(error).__name__}).', flush=True)
         for key in group:
             if key not in results:
-                cache_and_deliver(key, render_piece(model, key[-2], *missing[key], check_cancelled))
+                cache_and_deliver(key, render_piece(model, key[-1], *missing[key], check_cancelled))
     return [ready[key] for key in keys]
 
 
@@ -339,7 +334,7 @@ class Handler(SimpleHTTPRequestHandler):
             for item in items:
                 text, direction = item['text'], item['direction']
                 if (not isinstance(text, str) or not 0 < len(text.strip()) <= 420
-                        or not isinstance(direction, str) or direction not in DIRECTIONS):
+                        or not isinstance(direction, str) or direction not in ACCEPTED_DIRECTIONS):
                     raise ValueError()
                 utterances.append((text.strip(), direction))
         except (TypeError, ValueError, KeyError, UnicodeError):
