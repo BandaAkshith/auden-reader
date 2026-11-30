@@ -27,7 +27,7 @@ export function createWordAligner() {
     pending.clear()
   }
 
-  function prepare() {
+  function prepare(native = false) {
     if (worker || Date.now() < retryAfter) return
     try {
       worker = new Worker(new URL('./alignment.worker.ts', import.meta.url), { type: 'module' })
@@ -41,17 +41,17 @@ export function createWordAligner() {
         }
         if (data.failed && data.id === 0) { retryAfter = Date.now() + 3_000; close() }
       }
-      worker.postMessage({ id: 0, samples: new Float32Array(), words: [] })
+      worker.postMessage({ id: 0, samples: new Float32Array(), words: [], native })
     } catch {
       retryAfter = Date.now() + 3_000
       close()
     }
   }
 
-  async function align(samples: Float32Array, sampleRate: number, words: ReturnType<typeof utteranceWords>, offset: number): Promise<TimedWord[]> {
+  async function align(samples: Float32Array, sampleRate: number, words: ReturnType<typeof utteranceWords>, offset: number, native = false): Promise<TimedWord[]> {
     if (!words.length || samples.length / sampleRate > 48) return []
     try {
-      prepare()
+      prepare(native)
       if (!worker) return []
       let audio = samples
       if (sampleRate !== 16000) {
@@ -66,7 +66,7 @@ export function createWordAligner() {
       const spans = await new Promise<(TimeSpan | null)[]>(resolve => {
         const timer = window.setTimeout(() => { pending.delete(id); resolve([]) }, 75_000)
         pending.set(id, { finish: resolve, timer })
-        worker!.postMessage({ id, samples: audio, words: words.map(word => word.text) }, [audio.buffer])
+        worker!.postMessage({ id, samples: audio, words: words.map(word => word.text), native }, [audio.buffer])
       })
       return spans.flatMap((span, index) => span && words[index]
         ? [{ ...words[index], start: span.start + offset, end: span.end + offset }] : [])

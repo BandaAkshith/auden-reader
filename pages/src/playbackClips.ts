@@ -37,14 +37,21 @@ export function makeClip(passages: string[], point: Position): Clip | undefined 
 
 export type NarrationBatch = Clip & { parts: (Clip & { at: number })[]; sentences: number }
 
-export function narrationBatch(passages: string[], start: Position, shouldSkip: (index: number) => boolean, stopAt?: number, maximumSentences = SUBSEQUENT_BATCH_SIZE): NarrationBatch | undefined {
+export function narrationBatch(passages: string[], start: Position, shouldSkip: (index: number) => boolean, stopAt?: number, maximumSentences = SUBSEQUENT_BATCH_SIZE, maximumCharacters = Infinity): NarrationBatch | undefined {
   const parts: NarrationBatch['parts'] = []
   let point = nextReadable(passages, start, shouldSkip)
   let text = ''
   while (parts.length < maximumSentences && point.index < passages.length && (stopAt === undefined || point.index < stopAt)) {
     const remaining = passages[point.index].slice(point.offset)
-    const sentence = firstSentence(remaining)
+    let sentence = firstSentence(remaining)
     if (!sentence) break
+    if (parts.length && text.length + 1 + sentence.length > maximumCharacters) break
+    if (sentence.length > maximumCharacters) {
+      const prefix = sentence.slice(0, maximumCharacters)
+      const boundary = prefix.search(/\s+\S*$/)
+      const safeEnd = /[\uD800-\uDBFF]$/.test(prefix) ? prefix.length - 1 : prefix.length
+      sentence = prefix.slice(0, boundary >= prefix.length * .5 ? boundary + 1 : safeEnd)
+    }
     const end = point.offset + sentence.length
     const next = nextReadable(passages, { index: point.index, offset: end }, shouldSkip)
     if (text) text += ' '

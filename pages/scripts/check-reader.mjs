@@ -17,7 +17,7 @@ try {
 
   const { paginate, bookStructure } = await import(pathToFileURL(join(temporary, 'readingLayout.mjs')))
   const { makeClip, nextReadable, narrationBatch, batchUtterances, positionInClip, spokenText, deliveryFor, trimAudioPadding, FIRST_BATCH_SIZE, SUBSEQUENT_BATCH_SIZE, TARGET_READY_BUFFER_BATCHES } = await import(pathToFileURL(join(temporary, 'playbackClips.mjs')))
-  const { DEFAULT_QWEN_VOICE, permitsDeviceSpeech, QWEN_BATCH_SENTENCES, QWEN_UTTERANCE_CHARACTERS, qwenDirection, qwenVoices, voiceEngines } = await import(pathToFileURL(join(temporary, 'qwen.mjs')))
+  const { createQwenRenderQueue, DEFAULT_QWEN_VOICE, permitsDeviceSpeech, QWEN_BATCH_SENTENCES, QWEN_OPENING_CHARACTERS, QWEN_UTTERANCE_CHARACTERS, qwenDirection, qwenVoices, voiceEngines } = await import(pathToFileURL(join(temporary, 'qwen.mjs')))
   assert.deepEqual(voiceEngines.filter(permitsDeviceSpeech), ['auto', 'device'])
   const passages = ['Chapter 1: Arrival', 'Part I: The Harbor', 'A long line with words in it. '.repeat(90),
     'Chapter 2: Departure', 'Part II: The Coast', 'Then the ship left. '.repeat(80), 'Afterword', 'Appendix']
@@ -99,6 +99,18 @@ try {
   assert.equal(qwenOpening.sentences, 10)
   assert.equal(qwenRefill.sentences, 10)
   assert.deepEqual(qwenOpening.next, qwenRefill.point)
+  const longOpening = narrationBatch([longSentence], { index: 0, offset: 0 }, () => false, undefined, 1, QWEN_OPENING_CHARACTERS)
+  assert.equal(longOpening.next.index, 0)
+  assert(longOpening.text.length <= QWEN_OPENING_CHARACTERS && /\s$/.test(longOpening.text))
+  let rebuiltOpening = longOpening.text
+  let after = longOpening.next
+  while (after.index === 0) {
+    const clip = narrationBatch([longSentence], after, () => false, undefined, QWEN_BATCH_SENTENCES, QWEN_UTTERANCE_CHARACTERS)
+    assert(clip.text.length <= QWEN_UTTERANCE_CHARACTERS && clip.end > after.offset)
+    rebuiltOpening += clip.text
+    after = clip.next
+  }
+  assert.equal(rebuiltOpening, longSentence)
   assert.deepEqual(batchUtterances(Array(10).fill('The lamp glowed.'), QWEN_UTTERANCE_CHARACTERS, qwenDirection).map(item => item.ranges.length), [10])
   assert.equal(narrationBatch(book, opening.next, skipTitle, 8).sentences, 3)
   const utterances = batchUtterances(opening.parts.map(part => part.text), 220, deliveryFor)
@@ -120,6 +132,27 @@ try {
   assert.equal(qwenDirection('The coach shouted while Mira read the sign marked “Station”.'), 'plain')
   assert.equal(qwenDirection('“Go away,” he shouted.'), 'emphatic')
   assert.equal(qwenDirection('The train left the station.'), 'plain')
+  const originalFetch = globalThis.fetch
+  let streamed
+  globalThis.fetch = async (url, request) => {
+    assert(url.endsWith('/narrate-stream'))
+    assert.deepEqual(JSON.parse(request.body).items.map(item => item.text), ['First.', 'Second.'])
+    return new Response(new ReadableStream({ start(controller) { streamed = controller } }))
+  }
+  try {
+    const queueQwen = createQwenRenderQueue(new AbortController().signal, () => ({ batch: true, stream: true }))
+    const firstWave = queueQwen([{ text: 'First.', direction: 'plain' }], DEFAULT_QWEN_VOICE, true)
+    const secondWave = queueQwen([{ text: 'Second.', direction: 'plain' }], DEFAULT_QWEN_VOICE, false)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    // Item 1 finishes first, and its header arrives in two fragments.
+    streamed.enqueue(Uint8Array.of(1, 0, 0))
+    streamed.enqueue(Uint8Array.of(0, 2, 0, 0, 0, 8, 9))
+    assert.deepEqual([...new Uint8Array((await secondWave)[0])], [8, 9])
+    streamed.enqueue(Uint8Array.of(0, 0, 0, 0, 1, 0, 0, 0, 7))
+    assert.deepEqual([...new Uint8Array((await firstWave)[0])], [7])
+  } finally {
+    globalThis.fetch = originalFetch
+  }
   const signal = new Float32Array(1000)
   signal.fill(.5, 350, 450)
   assert.equal(trimAudioPadding(signal, 1000).length, 235)

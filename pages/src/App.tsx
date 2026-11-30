@@ -410,6 +410,21 @@ function Reader({ book, passages, dark, toggleTheme, save, onBack }: {
   }, [turn])
   const first = page * sectionSize
   const speakingPosition = useRef<Position | null>(null)
+  const pendingProgress = useRef<Position | null>(null)
+  const progressTimer = useRef<number | undefined>(undefined)
+  const saveProgress = useRef(save)
+  saveProgress.current = save
+  function flushProgress() {
+    window.clearTimeout(progressTimer.current)
+    progressTimer.current = undefined
+    const point = pendingProgress.current
+    pendingProgress.current = null
+    if (point) void saveProgress.current({ cursor: point.index, cursorOffset: point.offset })
+  }
+  useEffect(() => {
+    window.addEventListener('pagehide', flushProgress)
+    return () => { window.removeEventListener('pagehide', flushProgress); flushProgress() }
+  }, [])
   const searchIndex = useMemo(() => passages.map(passage => passage.toLocaleLowerCase()), [passages])
   const matches = useMemo(() => {
     const term = query.trim().toLocaleLowerCase()
@@ -424,14 +439,23 @@ function Reader({ book, passages, dark, toggleTheme, save, onBack }: {
     const next = Math.max(0, Math.min(index, passages.length - 1))
     setPosition({ index: next, offset })
     if (scroll) setScrollTarget({ index: next })
-    if (persist) void save({ cursor: next, cursorOffset: offset })
+    if (persist) {
+      pendingProgress.current = null
+      void save({ cursor: next, cursorOffset: offset })
+    }
   }
 
   const narration = useNarration(passages, point => {
+    const previous = speakingPosition.current
     speakingPosition.current = point
-    if (follow) go(point.index, true, point.offset)
-    else void save({ cursor: point.index, cursorOffset: point.offset })
+    if (follow) go(point.index, previous?.index !== point.index, point.offset, false)
+    pendingProgress.current = point
+    progressTimer.current ??= window.setTimeout(flushProgress, 1500)
   }, setMessage, index => structure.printedPassages.has(index) || index === structure.printed, nextChapter)
+
+  useEffect(() => {
+    if (narration.state === 'idle' || narration.state === 'paused') flushProgress()
+  }, [narration.state])
 
   function jump(index: number, offset = 0) {
     // Page turns and chapter browsing leave an active audiobook running.
@@ -768,7 +792,9 @@ function Reader({ book, passages, dark, toggleTheme, save, onBack }: {
           ? 'Automatic starts with a device voice when needed and switches to Kokoro when a clip is ready.'
           : 'Kokoro generates a short opening clip, then prepares the next clips while you listen.'}</p>}
       </>}
-      {narration.buffered > 0 && <div className="reader-message"><Check size={14}/> {narration.buffered} of {TARGET_READY_BUFFER_BATCHES} batches ready ahead</div>}
+      {narration.buffered > 0 && <div className="reader-message"><Check size={14}/> {narration.engine === 'qwen'
+        ? `${narration.buffered} ${narration.buffered === 1 ? 'clip' : 'clips'} ready ahead`
+        : `${narration.buffered} of ${TARGET_READY_BUFFER_BATCHES} batches ready ahead`}</div>}
       {narration.speaker === 'natural' && narration.playingVoice &&
         narration.playingVoice !== (narration.engine === 'qwen' ? narration.qwenVoice : naturalVoiceChoices[narration.naturalVoice]) &&
         <div className="reader-message">Playing {narration.playingVoice}. The selected voice starts with newly generated batches.</div>}
