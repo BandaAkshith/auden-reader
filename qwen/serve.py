@@ -77,7 +77,10 @@ def alignment_logits(session, body):
 
 def voice_instruction(voice, speed):
     speaker = VOICE_PROFILES[voice]
-    instruction = 'Read the text in a plain, neutral speaking voice at a steady pace, with brief pauses at punctuation.'
+    instruction = ('Read clearly at a flowing conversational pace of around 160 words per minute. '
+                   'Use neutral delivery and brief natural pauses at punctuation.')
+    if voice == 'Deep Voice':
+        instruction += ' Use a warm, understated speaking voice with clear, neutral English pronunciation.'
     if speed < 0.95:
         instruction += ' Read at a relaxed pace.'
     elif speed > 1.05:

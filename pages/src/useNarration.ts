@@ -4,7 +4,7 @@ import { profileKey } from './accounts'
 import { usePreference } from './readerPreferences'
 import { naturalSpeaker, naturalVoiceChoices, type NaturalVoice, type NaturalVoiceChoice } from './voiceCatalog'
 import { createQwenRenderQueue, DEFAULT_QWEN_VOICE, onQwenCompanion, permitsDeviceSpeech, QWEN_BATCH_SENTENCES, QWEN_BUFFER_SECONDS, QWEN_DIRECTION, QWEN_OPENING_CHARACTERS, QWEN_READY_CLIPS, QWEN_UTTERANCE_CHARACTERS, qwenVoices, voiceEngines, waitForQwen, type QwenVoice } from './qwen'
-import { levelQwenSpeech, stretchSpeech } from './narrationAudio'
+import { levelQwenSpeech, matchQwenPace, stretchSpeech } from './narrationAudio'
 import { createWordAligner, utteranceWords } from './wordAlignment'
 import { wordAt, wordRanges, type TimedWord } from './wordTiming'
 
@@ -515,7 +515,8 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
             const decoded = await Promise.all(waves.map(wav => ctx.decodeAudioData(wav)))
             for (const [index, item] of utterances.entries()) {
               sampleRate = decoded[index].sampleRate
-              const samples = trimAudioPadding(decoded[index].getChannelData(0), sampleRate)
+              const trimmed = trimAudioPadding(decoded[index].getChannelData(0), sampleRate)
+              const samples = matchQwenPace(trimmed, sampleRate, item.text)
               add(samples, item.ranges)
               levelQwenSpeech(samples, sampleRate)
             }

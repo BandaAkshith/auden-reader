@@ -1,3 +1,5 @@
+import { wordRanges } from './wordTiming'
+
 // Overlap nearby matching portions of speech so the clip's length changes
 // without shifting the pitch of the narrator.
 export function stretchSpeech(input: Float32Array, sampleRate: number, speed: number) {
@@ -41,6 +43,18 @@ export function stretchSpeech(input: Float32Array, sampleRate: number, speed: nu
 }
 
 export const QWEN_SPEECH_LEVEL_DBFS = -24
+export const QWEN_NARRATION_WORDS_PER_MINUTE = 160
+
+export function matchQwenPace(samples: Float32Array, sampleRate: number, text: string) {
+  const words = wordRanges(text).length
+  if (!words) return samples
+  const targetSeconds = Math.max(.75, words * 60 / QWEN_NARRATION_WORDS_PER_MINUTE)
+  const ratio = samples.length / sampleRate / targetSeconds
+  // Leave already well-paced audio untouched and bound the size of a correction.
+  if (Math.abs(ratio - 1) < .03) return samples
+  return stretchSpeech(samples, sampleRate, Math.max(.85, Math.min(2, ratio)))
+}
+
 const speechTarget = 10 ** (QWEN_SPEECH_LEVEL_DBFS / 20)
 const speechFloor = .012
 const peakKnee = .75
