@@ -3,7 +3,7 @@ import { batchUtterances, delivery, deliveryFor, FIRST_BATCH_SIZE, makeClip, nar
 import { profileKey } from './accounts'
 import { usePreference } from './readerPreferences'
 import { naturalSpeaker, naturalVoiceChoices, type NaturalVoice, type NaturalVoiceChoice } from './voiceCatalog'
-import { onQwenCompanion, permitsDeviceSpeech, qwenDirection, qwenVoices, renderQwen, voiceEngines, waitForQwen, type QwenVoice } from './qwen'
+import { DEFAULT_QWEN_VOICE, onQwenCompanion, permitsDeviceSpeech, QWEN_BATCH_SENTENCES, qwenDirection, qwenVoices, renderQwenBatch, voiceEngines, waitForQwen, type QwenVoice } from './qwen'
 import { balanceSpeech, stretchSpeech } from './narrationAudio'
 import { createWordAligner, utteranceWords } from './wordAlignment'
 import { wordAt, wordRanges, type TimedWord } from './wordTiming'
@@ -15,7 +15,7 @@ type Engine = typeof voiceEngines[number]
 type Lane = 0 | 1
 type Pending = { lane: Lane; resolve: (data?: AudioData) => void; reject: (error: Error) => void; progress: (status: string) => void; timeout: number }
 type SpeechClip = Clip | NarrationBatch
-type Prediction = { clip: SpeechClip; voice: string; lane: Lane; words: TimedWord[]; promise: Promise<AudioBuffer | null>; result?: AudioBuffer | null; error?: string }
+type Prediction = { clip: SpeechClip; voice: string; lane: Lane; words: TimedWord[]; promise: Promise<AudioBuffer | null>; result?: AudioBuffer | null; error?: string; renderSeconds?: number; firstAlignment?: Promise<void> }
 type PlayingAudio = { buffer: AudioBuffer; voice: string; offset: number; start: number; speed: number; ended: () => void; progress: (seconds: number) => void; schedule: () => void }
 type ScheduledAudio = { job: Prediction; node: AudioBufferSourceNode; time: number; rate: number }
 
@@ -55,7 +55,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([])
   const [voiceKey, setVoiceKey] = usePreference<string>('voice', '')
   const [naturalVoice, setNaturalVoice] = usePreference<NaturalVoiceChoice>('natural-voice', 'am_michael', Object.keys(naturalVoiceChoices) as NaturalVoiceChoice[])
-  const [qwenVoice, setQwenVoice] = usePreference<QwenVoice>('qwen-voice', 'Ryan', qwenVoices)
+  const [qwenVoice, setQwenVoice] = usePreference<QwenVoice>('qwen-voice', DEFAULT_QWEN_VOICE, qwenVoices)
   const [rate, setRate] = usePreference<number>('rate', 1, [0.75, 0.8, 1, 1.15, 1.2, 1.3, 1.5, 1.75, 2])
   const [state, setState] = useState<State>('idle')
   const [speaker, setSpeaker] = useState<'device' | 'natural' | null>(null)
@@ -87,6 +87,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
   const qwenRequest = useRef<AbortController | null>(null)
   const pending = useRef(new Map<number, Pending>())
   const aligner = useRef<ReturnType<typeof createWordAligner> | null>(null)
+  const recentQwen = useRef(new Map<string, { audio: AudioBuffer; words: TimedWord[] }>())
   const seekWord = useRef<((point: Position) => boolean) | null>(null)
 
   useEffect(() => {
@@ -189,6 +190,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
   }
 
   function stop() {
+    aligner.current?.cancel()
     for (const worker of workers.current) worker?.postMessage({ kind: 'cancel', session: generation.current })
     generation.current++
     qwenRequest.current?.abort()
@@ -404,6 +406,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
     const qwenSession = qwen ? new AbortController() : null
     if (qwenSession) qwenRequest.current = qwenSession
     let qwenReady = false
+    let qwenBatchAvailable = false
     const stillHere = () => session === generation.current
     const voice = deviceVoice()
     const natural = engine !== 'device' && Boolean(window.AudioContext)
@@ -437,7 +440,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
       if (preview) return origin.index === 0 ? { point: origin, end: sample.length, next: { index: 1, offset: 0 }, text: sample } : undefined
       const next = nextReadable(passages, origin, config.current.shouldSkip)
       if (chapterStop.current !== undefined && next.index >= chapterStop.current) return
-      return natural ? narrationBatch(passages, next, config.current.shouldSkip, chapterStop.current, maximumSentences) : makeClip(passages, next)
+      return natural ? narrationBatch(passages, next, config.current.shouldSkip, chapterStop.current, maximumSentences ?? (qwen ? QWEN_BATCH_SENTENCES : undefined)) : makeClip(passages, next)
     }
 
     function finish() {
@@ -472,35 +475,48 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
         const nearby = passages[index].slice(Math.max(0, part.point.offset - 100), part.end + 180)
         return spokenText(part.text, nearby + ' ' + (passages[index + 1]?.slice(0, 120) || ''))
       })
+      const cacheKey = qwen && !preview ? JSON.stringify([chosenQwen, sentences, parts.map(part => [part.point, part.text])]) : ''
+      const cached = cacheKey ? recentQwen.current.get(cacheKey) : undefined
       const job: Prediction = {
-        clip, lane, voice: qwen ? chosenQwen : naturalVoiceChoices[chosenNatural], words: [],
+        clip, lane, voice: qwen ? chosenQwen : naturalVoiceChoices[chosenNatural], words: cached?.words ?? [],
         promise: Promise.resolve().then(async () => {
+          if (cached) {
+            recentQwen.current.delete(cacheKey)
+            recentQwen.current.set(cacheKey, cached)
+            return cached.audio
+          }
+          const started = performance.now()
           const ctx = context.current!
           const pieces: Float32Array[] = []
+          const alignments: Promise<void>[] = []
           let sampleRate = 0
           let elapsedAudio = 0
           function add(samples: Float32Array, ranges: Parameters<typeof utteranceWords>[2]) {
             if (!preview && stillHere()) {
               aligner.current ??= createWordAligner()
-              void aligner.current.align(samples, sampleRate, utteranceWords(original, sentences, ranges), elapsedAudio).then(words => {
+              alignments.push(aligner.current.align(samples, sampleRate, utteranceWords(original, sentences, ranges), elapsedAudio).then(words => {
                 if (!stillHere() || !words.length) return
                 job.words = [...job.words, ...words].sort((a, b) => a.start - b.start)
                 if (job.result && bufferQueue.includes(job)) prefetch()
-              })
+              }))
             }
             pieces.push(samples)
             elapsedAudio += samples.length / sampleRate
           }
           if (qwenSession) {
-            for (const item of batchUtterances(sentences, 410, qwenDirection)) {
+            const utterances = batchUtterances(sentences, 250, qwenDirection, 5)
+            for (let start = 0; start < utterances.length; start += 3) {
               if (!stillHere()) return null
-              const wav = await renderQwen(item.text, chosenQwen, qwenSession.signal, item.direction)
+              const group = utterances.slice(start, start + 3)
+              const waves = await renderQwenBatch(group.map(({ text, direction }) => ({ text, direction })), chosenQwen, qwenSession.signal, qwenBatchAvailable)
               if (!stillHere()) return null
-              const decoded = await ctx.decodeAudioData(wav)
-              sampleRate = decoded.sampleRate
-              const samples = trimAudioPadding(decoded.getChannelData(0), sampleRate)
-              balanceSpeech(samples, item.direction === 'quiet' ? .078 : .115)
-              add(samples, item.ranges)
+              const decoded = await Promise.all(waves.map(wav => ctx.decodeAudioData(wav)))
+              for (const [index, item] of group.entries()) {
+                sampleRate = decoded[index].sampleRate
+                const samples = trimAudioPadding(decoded[index].getChannelData(0), sampleRate)
+                balanceSpeech(samples, item.direction === 'quiet' ? .078 : .115)
+                add(samples, item.ranges)
+              }
             }
           } else {
             for (const item of batchUtterances(sentences, 220, deliveryFor)) {
@@ -517,6 +533,8 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
             }
           }
           if (!stillHere() || !pieces.length) return null
+          job.renderSeconds = (performance.now() - started) / 1000
+          job.firstAlignment = alignments[0]
           const buffer = ctx.createBuffer(1, pieces.reduce((length, piece) => length + piece.length, 0), sampleRate)
           const channel = buffer.getChannelData(0)
           let offset = 0
@@ -524,6 +542,12 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
             channel.set(samples, offset)
             offset += samples.length
           }
+          if (cacheKey) void Promise.all(alignments).then(() => {
+            if (!stillHere() || !job.words.length) return
+            const cache = recentQwen.current
+            cache.set(cacheKey, { audio: buffer, words: job.words })
+            if (cache.size > 4) cache.delete(cache.keys().next().value!)
+          })
           return buffer
         }).catch(error => {
           job.error = error instanceof Error ? error.message : 'Audio could not be rendered.'
@@ -667,7 +691,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
         let prior: TimedWord | undefined
         const parts = 'parts' in clip ? clip.parts : [clip]
         audio.current = { buffer, voice, offset: startOffset, start: 0, speed: 1, ended: () => complete(clip), schedule: prefetch, progress: seconds => {
-          const word = wordAt(job.words, seconds)
+          const word = wordAt(job.words, seconds, .11)
           if (word === prior) return
           prior = word
           if (!word) { setBoundary(null); return }
@@ -730,7 +754,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
       if (job?.result) { useBuffer(job.result, job); return }
       function prepare() { return qwenSession ? (qwenReady ? Promise.resolve() : waitForQwen(qwenSession.signal, () => {
         if (stillHere()) config.current.report('Qwen is loading on this Mac…')
-      }).then(() => { qwenReady = true })) : prepareModel(session, !automatic) }
+      }).then(batch => { qwenBatchAvailable = batch; qwenReady = true })) : prepareModel(session, !automatic) }
       void (async () => {
         await prepare()
         if (!stillHere()) return
@@ -749,12 +773,26 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
         if (clip === first && !preview && !automatic && config.current.autoplay) {
           const next = nextClip(clip.next)
           const upcoming = next && bufferQueue.find(item => sameClip(item.clip, next))
-          if (upcoming && upcoming.result === undefined) {
+          if (qwen) {
+            // A full first batch is ready. Give slower devices an extra batch
+            // of runway and let the same worker begin the third while we play.
+            const playingTime = buffer.duration / config.current.rate
+            if (upcoming && upcoming.result === undefined && (active.renderSeconds ?? 0) >= playingTime * .85) {
+              config.current.report('Preparing an extra batch for continuous playback…')
+              await upcoming.promise
+            }
+          } else if (upcoming && upcoming.result === undefined) {
             config.current.report('Preparing the next clip for continuous playback…')
             let limit: number
             await Promise.race([upcoming.promise, new Promise<void>(resolve => { limit = window.setTimeout(resolve, 8000) })])
             window.clearTimeout(limit)
           }
+        }
+        if (qwen && clip === first && active.firstAlignment && !active.words.length) {
+          config.current.report('Synchronizing words for the opening passage…')
+          let limit: number
+          await Promise.race([active.firstAlignment, new Promise<void>(resolve => { limit = window.setTimeout(resolve, 8500) })])
+          window.clearTimeout(limit)
         }
         if (!stillHere()) return
         useBuffer(buffer, active)
@@ -792,7 +830,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
       speak(clip, 0, automatic && !modelFailed)
     }
 
-    const first = nextClip(preview ? { index: 0, offset: 0 } : point, natural && !automatic ? 1 : FIRST_BATCH_SIZE)
+    const first = nextClip(preview ? { index: 0, offset: 0 } : point, qwen ? QWEN_BATCH_SENTENCES : natural && !automatic ? 1 : FIRST_BATCH_SIZE)
     if (!first) { finish(); return }
     transport.current = {
       paused: false,

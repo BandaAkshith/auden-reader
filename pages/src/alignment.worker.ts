@@ -19,12 +19,19 @@ function load() {
 }
 let resources: ReturnType<typeof load> | undefined
 let queue = Promise.resolve()
+let cancelledThrough = -1
 
-self.onmessage = ({ data }: MessageEvent<{ id: number; samples: Float32Array; words: string[] }>) => {
+self.onmessage = ({ data }: MessageEvent<{ id: number; samples: Float32Array; words: string[] } | { cancelThrough: number }>) => {
+  if ('cancelThrough' in data) {
+    cancelledThrough = Math.max(cancelledThrough, data.cancelThrough)
+    return
+  }
   queue = queue.then(async () => {
+    if (data.id !== 0 && data.id <= cancelledThrough) return
     try {
       resources ??= load().catch(error => { resources = undefined; throw error })
       const [model, processor, tokenizer] = await resources
+      if (data.id !== 0 && data.id <= cancelledThrough) return
       const vocabulary = tokenizer.model.tokens_to_ids
       const labels: number[] = []
       const wordOfLabel: number[] = []

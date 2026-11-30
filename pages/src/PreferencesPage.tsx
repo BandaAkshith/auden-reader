@@ -3,7 +3,7 @@ import { profile } from './accounts'
 import { usePreference } from './readerPreferences'
 import { naturalVoiceChoices, type NaturalVoiceChoice } from './voiceCatalog'
 import { ProfileAppearance, type Constellation } from './ProfileAppearance'
-import { onQwenCompanion, qwenVoices, voiceEngineLabels, voiceEngines, type QwenVoice } from './qwen'
+import { DEFAULT_QWEN_VOICE, onQwenCompanion, qwenVoices, voiceEngineLabels, voiceEngines, type QwenVoice } from './qwen'
 
 export const layouts = ['single', 'spread', 'scroll'] as const
 export const papers = ['match', 'parchment', 'white', 'night', 'contrast'] as const
@@ -27,7 +27,7 @@ export function PreferencesPage({ dark, setDark, logout, constellation, setConst
   const [follow, setFollow] = usePreference<boolean>('follow-narration', true)
   const [engine, setEngine] = usePreference<typeof voiceEngines[number]>('playback-engine', onQwenCompanion() ? 'qwen' : 'auto', voiceEngines)
   const [voice, setVoice] = usePreference<NaturalVoiceChoice>('natural-voice', 'am_michael', Object.keys(naturalVoiceChoices) as NaturalVoiceChoice[])
-  const [qwenVoice, setQwenVoice] = usePreference<QwenVoice>('qwen-voice', 'Ryan', qwenVoices)
+  const [qwenVoice, setQwenVoice] = usePreference<QwenVoice>('qwen-voice', DEFAULT_QWEN_VOICE, qwenVoices)
   const [rate, setRate] = usePreference<number>('rate', 1, readingRates)
   const [autoplay, setAutoplay] = usePreference<boolean>('playback-autoplay', true)
 

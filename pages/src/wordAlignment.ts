@@ -21,6 +21,12 @@ export function createWordAligner() {
     pending.clear()
   }
 
+  function cancel() {
+    worker?.postMessage({ cancelThrough: sequence })
+    for (const { finish, timer } of pending.values()) { window.clearTimeout(timer); finish([]) }
+    pending.clear()
+  }
+
   function prepare() {
     if (worker || Date.now() < retryAfter) return
     try {
@@ -71,5 +77,5 @@ export function createWordAligner() {
     }
   }
 
-  return { align, close, prepare }
+  return { align, cancel, close, prepare }
 }

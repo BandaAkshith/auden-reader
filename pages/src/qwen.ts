@@ -4,7 +4,9 @@ import { VOICE_PROFILES } from './voiceCatalog'
 export const voiceEngines = ['auto', 'natural', 'qwen', 'device'] as const
 export const voiceEngineLabels = { auto: 'Automatic', natural: 'Kokoro', qwen: 'Qwen3-TTS (local)', device: 'Device speech' } as const
 export const permitsDeviceSpeech = (engine: typeof voiceEngines[number]) => engine === 'auto' || engine === 'device'
-export const qwenVoices = [...VOICE_PROFILES, 'Ryan', 'Aiden'] as const
+export const qwenVoices = VOICE_PROFILES
+export const DEFAULT_QWEN_VOICE = qwenVoices[0]
+export const QWEN_BATCH_SENTENCES = 10
 export type QwenVoice = typeof qwenVoices[number]
 
 export const qwenLocalUrl = 'http://127.0.0.1:8776/'
@@ -30,7 +32,8 @@ export async function waitForQwen(signal: AbortSignal, loading: () => void) {
   const deadline = Date.now() + 25_000
   while (Date.now() < deadline) {
     const response = await bridge('/health', { signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) })
-    if ((await response.json()).state === 'ready') return
+    const health = await response.json()
+    if (health.state === 'ready') return health.batch === true
     loading()
     await new Promise<void>((resolve, reject) => {
       const timer = window.setTimeout(() => {
@@ -51,11 +54,11 @@ export function qwenDirection(text: string) {
   return deliveryFor(text)
 }
 
-export async function renderQwen(text: string, voice: QwenVoice, signal: AbortSignal, direction = qwenDirection(text)) {
-  const request = () => bridge('/narrate', {
+async function renderRequest(path: string, payload: object, signal: AbortSignal) {
+  const request = () => bridge(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, voice, direction, speed: 1 }),
+    body: JSON.stringify(payload),
     signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]),
   })
   for (const delay of [400, 1000, 2200]) {
@@ -71,4 +74,29 @@ export async function renderQwen(text: string, voice: QwenVoice, signal: AbortSi
     }
   }
   return (await request()).arrayBuffer()
+}
+
+type QwenUtterance = { text: string; direction: ReturnType<typeof qwenDirection> }
+
+export async function renderQwenBatch(items: QwenUtterance[], voice: QwenVoice, signal: AbortSignal, batchAvailable: boolean) {
+  const single = (item: QwenUtterance) => renderRequest('/narrate', { ...item, voice, speed: 1 }, signal)
+  if (items.length === 1) return [await single(items[0])]
+  if (batchAvailable) {
+    const audio = await renderRequest('/narrate-batch', { items, voice, speed: 1 }, signal)
+    const header = new DataView(audio)
+    let offset = 0
+    return items.map((_, index) => {
+      if (offset + 4 > audio.byteLength) throw new Error('Qwen returned an incomplete narration batch.')
+      const length = header.getUint32(offset, true)
+      const start = offset + 4
+      offset = start + length
+      if (!length || offset > audio.byteLength || (index === items.length - 1 && offset !== audio.byteLength))
+        throw new Error('Qwen returned an incomplete narration batch.')
+      return audio.slice(start, offset)
+    })
+  }
+  // Older companions support one utterance per request.
+  const waves: ArrayBuffer[] = []
+  for (const item of items) waves.push(await single(item))
+  return waves
 }

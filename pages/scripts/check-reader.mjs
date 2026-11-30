@@ -17,7 +17,7 @@ try {
 
   const { paginate, bookStructure } = await import(pathToFileURL(join(temporary, 'readingLayout.mjs')))
   const { makeClip, nextReadable, narrationBatch, batchUtterances, positionInClip, spokenText, deliveryFor, trimAudioPadding, FIRST_BATCH_SIZE, SUBSEQUENT_BATCH_SIZE, TARGET_READY_BUFFER_BATCHES } = await import(pathToFileURL(join(temporary, 'playbackClips.mjs')))
-  const { permitsDeviceSpeech, qwenDirection, qwenVoices, voiceEngines } = await import(pathToFileURL(join(temporary, 'qwen.mjs')))
+  const { DEFAULT_QWEN_VOICE, permitsDeviceSpeech, QWEN_BATCH_SENTENCES, qwenDirection, qwenVoices, voiceEngines } = await import(pathToFileURL(join(temporary, 'qwen.mjs')))
   assert.deepEqual(voiceEngines.filter(permitsDeviceSpeech), ['auto', 'device'])
   const passages = ['Chapter 1: Arrival', 'Part I: The Harbor', 'A long line with words in it. '.repeat(90),
     'Chapter 2: Departure', 'Part II: The Coast', 'Then the ship left. '.repeat(80), 'Afterword', 'Appendix']
@@ -65,7 +65,9 @@ try {
   const { ADDITIONAL_MALE_VOICES, VOICE_PROFILES, naturalSpeaker } = await import(pathToFileURL(join(temporary, 'voiceCatalog.mjs')))
   assert.equal(ADDITIONAL_MALE_VOICES, 3)
   assert.deepEqual(VOICE_PROFILES, ['Deep Voice', 'Bass Voice', 'Manly Voice'])
-  assert.deepEqual(qwenVoices.slice(0, ADDITIONAL_MALE_VOICES), VOICE_PROFILES)
+  assert.deepEqual(qwenVoices, VOICE_PROFILES)
+  assert.equal(DEFAULT_QWEN_VOICE, 'Deep Voice')
+  assert.equal(QWEN_BATCH_SENTENCES, 10)
   assert.equal(new Set(VOICE_PROFILES.map(naturalSpeaker)).size, ADDITIONAL_MALE_VOICES)
   const longSentence = 'This unusually long sentence adds several words to its clauses, '.repeat(9).trimEnd() + ' and then ends.'
   const book = [
@@ -92,6 +94,12 @@ try {
     assert(tailSizes.length <= 5)
   }
   assert.deepEqual(tailSizes, [8, 8, 8, 8, 1])
+  const qwenOpening = narrationBatch(book, { index: 0, offset: 0 }, skipTitle, undefined, QWEN_BATCH_SENTENCES)
+  const qwenRefill = narrationBatch(book, qwenOpening.next, skipTitle, undefined, QWEN_BATCH_SENTENCES)
+  assert.equal(qwenOpening.sentences, 10)
+  assert.equal(qwenRefill.sentences, 10)
+  assert.deepEqual(qwenOpening.next, qwenRefill.point)
+  assert.deepEqual(batchUtterances(Array(10).fill('The lamp glowed.'), 250, qwenDirection, 5).map(item => item.ranges.length), [5, 5])
   assert.equal(narrationBatch(book, opening.next, skipTitle, 8).sentences, 3)
   const utterances = batchUtterances(opening.parts.map(part => part.text), 220, deliveryFor)
   assert(utterances.every(item => item.text.length <= 220))
@@ -146,6 +154,8 @@ try {
   const words = spans.map((span, index) => ({ ...span, part: 0, from: index * 3, to: index * 3 + 2 }))
   assert.equal(wordAt(words, .04), words[0])
   assert.equal(wordAt(words, .11), undefined)
+  assert.equal(wordAt(words, .11, .11), words[0])
+  assert.equal(wordAt(words, spans[1].start, .11), words[1])
   assert.equal(wordAt(words, .15), words[1])
   const originals = ['Chu chu! The train left.', 'The lamp glowed.']
   const spoken = [spokenText(originals[0], originals[0]), originals[1]]

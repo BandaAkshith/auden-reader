@@ -37,7 +37,7 @@ Auden offers a guest library plus optional browser-local accounts. Use **Log in*
 
 Open **Preferences → Profile** to choose one of the twelve zodiac signs or Ophiuchus. One selection sets the built-in avatar and matching constellation banner for the browser profile.
 
-Tap a word to start there. Kokoro and Qwen start with a short generated opener. Automatic can read the first six sentences in a device voice during synthesis. Auden builds eight-sentence batches after the opening and keeps a rolling target of three fully generated, decoded batches. A book or chapter stop can shorten the final batch. Auden renders smaller pieces within a batch for long sentences and dialogue cues and joins prepared batches on the audio clock. An English Wav2Vec2 model aligns generated audio in the background. The first use downloads the approximately 95 MB alignment model. Device speech uses the browser's word timing events. Auden can jump directly to a timed word in the current or ready audio.
+Tap a word to start there. Kokoro starts with a short generated opener and uses eight-sentence follow-up batches. Automatic can read the first six sentences in a device voice during synthesis. Qwen starts with up to ten sentences ready and generates the next ten in the background. The player aims for three decoded batches ahead, discards consumed batches, and joins ready clips on the audio clock. A book or chapter stop can shorten the final batch. An English Wav2Vec2 model aligns generated audio in the background. The first use downloads the approximately 95 MB alignment model. Device speech uses the browser's word timing events. Auden can jump directly to a timed word in the current or ready audio.
 
 Choose **Deep Voice**, **Bass Voice**, or **Manly Voice** in Audio settings. A voice change leaves the currently playing and buffered audio intact and applies to newly generated batches. **Prepare Kokoro** loads its model before playback.
 
@@ -47,7 +47,7 @@ Narration adjusts delivery for explicit dialogue cues such as “she whispered�
 
 ## Qwen3-TTS on Apple Silicon
 
-Qwen3-TTS is an optional local narrator with the three male profiles, Ryan and Aiden presets, and support for delivery instructions. Auden uses the 1.7B CustomVoice model through MLX-Audio. It runs without a paid API and book passages stay on your Mac. The model download is about 2.3 GB.
+Qwen3-TTS is an optional local narrator with three male profiles and support for delivery instructions. Deep Voice is the default. Auden uses the 1.7B CustomVoice model through MLX-Audio. It runs without a paid API and book passages stay on your Mac. The model download is about 2.3 GB.
 
 From the repository root on an Apple Silicon Mac with Python 3.12:
 
@@ -61,6 +61,6 @@ npm run build --prefix pages
 
 Keep the companion running while listening. The first start downloads the model and prints **Qwen3-TTS ready** when it can generate audio. In Auden, select **Qwen3-TTS (local)** in **Audio settings**, then use **Check Qwen connection** or **Listen**. Allow local network access if your browser asks. If the browser blocks the connection from GitHub Pages, use **Open local Auden** to open the same reader directly from the companion at `http://127.0.0.1:8776/`. The local reader has its own browser library. To bring over your books, export a library ZIP from the hosted reader, then restore it in the local reader.
 
-Qwen joins ready clips using the same look-ahead player as Kokoro. Total generation time and any buffering depend on the Mac and the selected passage.
+The Qwen companion renders groups of utterances with native MLX batching and holds a small in-memory cache for replay and nearby seeks. Qwen prepares an extra batch before starting if the first batch took nearly as long to generate as to play. Total generation time depends on the Mac, the selected passage, and playback speed.
 
-Kokoro and Qwen retry a failed clip at the same reading position. At startup they briefly give the next clip time to prepare. If generation repeatedly fails, Resume retries the affected passage with the selected engine.
+Kokoro and Qwen retry a failed clip at the same reading position. If generation repeatedly fails, Resume retries the affected passage with the selected engine.

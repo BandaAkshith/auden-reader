@@ -33,7 +33,7 @@ export function acousticWord(word: string) {
     .normalize('NFKD').replace(/\p{M}/gu, '').toUpperCase().replace(/’/g, "'").replace(/[^A-Z|'0-9]/g, '')
 }
 
-export function wordAt(words: TimedWord[], seconds: number) {
+export function wordAt(words: TimedWord[], seconds: number, bridgeSeconds = 0) {
   let lo = 0
   let hi = words.length
   while (lo < hi) {
@@ -42,7 +42,9 @@ export function wordAt(words: TimedWord[], seconds: number) {
     else hi = mid
   }
   const word = words[lo - 1]
-  return word && seconds < word.end ? word : undefined
+  const next = words[lo]
+  const end = word && next && next.start - word.end <= bridgeSeconds ? Math.max(word.end, next.start) : word?.end
+  return word && end !== undefined && seconds < end ? word : undefined
 }
 
 // Follow the CTC path for the known transcript. Blanks may occur between
@@ -108,5 +110,14 @@ export function forcedWordSpans(logits: Float32Array, frames: number, width: num
     counts[word]++
     if (seen[label] && close[label]) supported[word]++
   }
-  return spans.map((span, index) => supported[index] * 2 >= counts[index] ? span : null)
+  const trusted = spans.map((span, index) => supported[index] > 0 && supported[index] * 2 >= counts[index] ? span : null)
+  // Keep weakly spoken words only when their acoustic path is between two
+  // confidently located neighbors. Long silent or hallucinated text stays unmarked.
+  return trusted.map((span, index) => {
+    if (span || !supported[index]) return span
+    const previous = trusted[index - 1]
+    const next = trusted[index + 1]
+    const candidate = spans[index]
+    return previous && next && candidate && next.start - previous.end <= .65 ? candidate : null
+  })
 }
