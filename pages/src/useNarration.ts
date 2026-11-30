@@ -5,6 +5,7 @@ import { usePreference } from './readerPreferences'
 import { naturalSpeaker, naturalVoiceChoices, type NaturalVoice, type NaturalVoiceChoice } from './voiceCatalog'
 import { createQwenRenderQueue, DEFAULT_QWEN_VOICE, onQwenCompanion, permitsDeviceSpeech, QWEN_BATCH_SENTENCES, QWEN_BUFFER_SECONDS, QWEN_DIRECTION, QWEN_OPENING_CHARACTERS, QWEN_READY_CLIPS, QWEN_UTTERANCE_CHARACTERS, qwenVoices, voiceEngines, waitForQwen, type QwenVoice } from './qwen'
 import { levelQwenSpeech, stretchSpeech } from './narrationAudio'
+import { qwenPitchCenter, steadyQwenPitch } from './narrationPitch'
 import { createWordAligner, utteranceWords } from './wordAlignment'
 import { wordAt, wordRanges, type TimedWord } from './wordTiming'
 
@@ -517,6 +518,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
               sampleRate = decoded[index].sampleRate
               const samples = trimAudioPadding(decoded[index].getChannelData(0), sampleRate)
               add(samples, item.ranges)
+              steadyQwenPitch(samples, sampleRate, qwenPitchCenter[chosenQwen])
               levelQwenSpeech(samples, sampleRate)
             }
           } else {
