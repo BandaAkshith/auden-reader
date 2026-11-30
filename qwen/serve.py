@@ -26,9 +26,9 @@ ORIGINS = {
 }
 MODEL = 'mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-4bit'
 VOICE_PROFILES = {
-    'Deep Voice': ('Ryan', 'Use your natural lower register.'),
-    'Bass Voice': ('Uncle_Fu', 'Use your natural warm bass tone.'),
-    'Manly Voice': ('Aiden', 'Use your natural mature speaking voice.'),
+    'Deep Voice': 'Ryan',
+    'Bass Voice': 'Uncle_Fu',
+    'Manly Voice': 'Aiden',
 }
 # Older readers still send these labels. All passages use the same delivery.
 ACCEPTED_DIRECTIONS = {'plain', 'quiet', 'emphatic', 'sad', 'train', 'knock'}
@@ -76,11 +76,8 @@ def alignment_logits(session, body):
 
 
 def voice_instruction(voice, speed):
-    speaker, profile = VOICE_PROFILES[voice]
-    baseline = ('Read aloud like an even, neutral audiobook narrator. '
-                'Use the same speaking rate, pitch register and energy for every sentence and quote. '
-                'Keep punctuation pauses brief. Begin and end sentences at the same level.')
-    instruction = f'{baseline} {profile}'
+    speaker = VOICE_PROFILES[voice]
+    instruction = 'Read the text in a plain, neutral speaking voice at a steady pace, with brief pauses at punctuation.'
     if speed < 0.95:
         instruction += ' Read at a relaxed pace.'
     elif speed > 1.05:

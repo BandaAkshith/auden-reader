@@ -227,7 +227,7 @@ export function App() {
       {accountView ? <AccountPage key={view} signup={view === '#signup'} /> : showingPreferences ? <PreferencesPage dark={dark} setDark={setDark} logout={logout} constellation={constellation} setConstellation={setConstellation} /> : selected && active ? <Reader key={selected.id} book={selected} passages={active.passages} dark={dark} toggleTheme={() => setDark(!dark)} save={changes => patch(selected.id, changes)} onBack={() => { setActive(undefined); setStatus(''); window.scrollTo(0, 0) }} />
         : <>
           <section className="hero" aria-labelledby="welcome">
-            <div className="hero-copy"><span className="kicker"><span /> Your reading room</span>
+            <div className="hero-copy"><span className="kicker"><span /> Auden. — You are reading den</span>
               <h1 id="welcome">Make time<br />for <em>reading.</em></h1>
               <p>Bring a document, pick up where you left off, or let Auden read the next passage aloud.</p>
               {recent ? <button className="primary" onClick={() => void openSaved(recent)}>Continue reading <ArrowRight size={17} /></button>

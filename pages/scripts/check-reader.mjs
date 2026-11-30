@@ -7,7 +7,7 @@ import ts from 'typescript'
 
 const temporary = await mkdtemp(join(tmpdir(), 'auden-reader-'))
 try {
-  for (const name of ['chapters', 'readingLayout', 'playbackClips', 'voiceCatalog', 'qwen', 'narrationAudio', 'narrationPitch', 'wordTiming', 'wordAlignment']) {
+  for (const name of ['chapters', 'readingLayout', 'playbackClips', 'voiceCatalog', 'qwen', 'narrationAudio', 'wordTiming', 'wordAlignment']) {
     const source = await readFile(new URL(`../src/${name}.ts`, import.meta.url), 'utf8')
     const { outputText } = ts.transpileModule(source, {
       compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
@@ -152,17 +152,6 @@ try {
   assert.equal(trimAudioPadding(new Float32Array(100), 1000).length, 100)
   const { stretchSpeech, levelQwenSpeech, QWEN_SPEECH_LEVEL_DBFS } = await import(pathToFileURL(join(temporary, 'narrationAudio.mjs')))
   const sampleRate = 24_000
-  const { pitchPeriods, steadyQwenPitch } = await import(pathToFileURL(join(temporary, 'narrationPitch.mjs')))
-  const pitches = Float32Array.from({ length: sampleRate * 3 }, (_, index) => {
-    const frequency = index < sampleRate ? 85 : index >= sampleRate * 2 ? 165 : 0
-    return .15 * Math.sin(index * frequency * Math.PI * 2 / sampleRate)
-  })
-  steadyQwenPitch(pitches, sampleRate, 110)
-  const hop = Math.round(sampleRate * .012)
-  const contour = pitchPeriods(pitches, sampleRate, hop)
-  assert(pitches.subarray(sampleRate, sampleRate * 2).every(value => value === 0))
-  assert.equal(pitches.length, sampleRate * 3)
-  assert(sampleRate / contour[40] > 95 && sampleRate / contour[190] < 140)
   const pitch = 145
   const tone = Float32Array.from({ length: sampleRate }, (_, i) => .1 * Math.sin(i * 2 * Math.PI * pitch / sampleRate))
   assert.equal(stretchSpeech(tone, sampleRate, 1), tone)
