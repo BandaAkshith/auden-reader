@@ -325,7 +325,6 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
     const cached = stretched.current.get(original)
     if (cached?.rate === rate) return cached.buffer
     const samples = stretchSpeech(original.getChannelData(0), original.sampleRate, rate)
-    if (engine === 'qwen') levelQwenSpeech(samples, original.sampleRate)
     const buffer = context.current!.createBuffer(1, samples.length, original.sampleRate)
     buffer.getChannelData(0).set(samples)
     stretched.current.set(original, { rate, buffer })

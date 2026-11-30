@@ -41,7 +41,7 @@ Tap a word to start there. Kokoro starts with a short generated opener and uses 
 
 Choose **Deep Voice**, **Bass Voice**, or **Manly Voice** in Audio settings. A voice change leaves the currently playing and buffered audio intact and applies to newly generated batches. **Prepare Kokoro** loads its model before playback.
 
-Changing the playback speed adjusts the audio already playing and the decoded batches, so the player keeps its buffer. Kokoro and Qwen use pitch-preserving time stretching. Qwen reads prose and dialogue in the same neutral style. It limits voiced loudness to a 1 dB range measured in 240 ms windows. Silence and the waveform timing are preserved.
+Changing the playback speed adjusts the audio already playing and the decoded batches, so the player keeps its buffer. Kokoro and Qwen use pitch-preserving time stretching. Qwen reads prose and dialogue in the same neutral style. Each clip is leveled once to a fixed −24 dBFS active-speech RMS target with gradual gain changes. Silence and the waveform timing are preserved.
 
 Narration adjusts delivery for explicit dialogue cues such as “she whispered” or “he shouted.” It also recognizes “chu chu” near train references and “tuk tuk” near door knocks. The original text stays visible in the reader.
 

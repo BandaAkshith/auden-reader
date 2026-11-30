@@ -8,7 +8,6 @@ import { bookStructure, paginate, splitSentences, type PageFragment } from './re
 import { naturalVoiceChoices, type NaturalVoiceChoice } from './voiceCatalog'
 import { TARGET_READY_BUFFER_BATCHES } from './playbackClips'
 import { wordStartAt } from './wordTiming'
-import { QWEN_SPEECH_RANGE_DB } from './narrationAudio'
 import { usePreference } from './readerPreferences'
 import { AccountPage } from './AccountPage'
 import { PreferencesPage, layouts, papers, typefaces, readingRates } from './PreferencesPage'
@@ -787,7 +786,7 @@ function Reader({ book, passages, dark, toggleTheme, save, onBack }: {
           <label><input type="checkbox" checked={follow} onChange={event => setFollow(event.target.checked)} /> Follow narration</label>
           {nextChapter !== undefined && <button className="secondary compact" onClick={() => narration.play({ index: nextChapter, offset: 0 })}><SkipForward size={15} /> Listen from next chapter</button>}
         </div>
-        {narration.engine === 'qwen' ? <p className="narration-help">Steady narration · {QWEN_SPEECH_RANGE_DB} dB speech range. <a href="https://github.com/BandaAkshith/auden-reader#qwen3-tts-on-apple-silicon" target="_blank" rel="noreferrer">Qwen setup</a>
+        {narration.engine === 'qwen' ? <p className="narration-help">Steady narration · Fixed speech level. <a href="https://github.com/BandaAkshith/auden-reader#qwen3-tts-on-apple-silicon" target="_blank" rel="noreferrer">Qwen setup</a>
           {!onQwenCompanion() && <> · <a href={qwenLocalUrl} target="_blank" rel="noreferrer">Open local Auden</a></>}</p>
         : narration.engine !== 'device' && <p className="narration-help">{narration.engine === 'auto'
           ? 'Automatic starts with a device voice when needed and switches to Kokoro when a clip is ready.'

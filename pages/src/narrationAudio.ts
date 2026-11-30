@@ -40,72 +40,89 @@ export function stretchSpeech(input: Float32Array, sampleRate: number, speed: nu
   return output
 }
 
-export const QWEN_SPEECH_WINDOW_SECONDS = .24
-export const QWEN_SPEECH_RANGE_DB = 1
-const speechTarget = .085
-const peakCeiling = .96
+export const QWEN_SPEECH_LEVEL_DBFS = -24
+const speechTarget = 10 ** (QWEN_SPEECH_LEVEL_DBFS / 20)
+const speechFloor = .012
+const peakKnee = .75
 
-// Use short voiced windows for level matching. Silence and the shape of
-// individual speech sounds are preserved. A short ramp avoids clicks at joins.
+function softPeak(sample: number) {
+  const magnitude = Math.abs(sample)
+  if (magnitude <= peakKnee) return sample
+  const excess = magnitude - peakKnee
+  const room = .96 - peakKnee
+  return Math.sign(sample) * (peakKnee + excess / (1 + excess / room))
+}
+
+// Calibrate each clip to one active-speech RMS target. Slow gain movement
+// follows phrases without switching the gain abruptly at syllables or pauses.
 export function levelQwenSpeech(samples: Float32Array, sampleRate: number) {
-  const frameSize = Math.max(1, Math.round(sampleRate * .01))
-  const framesPerWindow = Math.round(QWEN_SPEECH_WINDOW_SECONDS / .01)
-  const voiced = new Uint8Array(Math.ceil(samples.length / frameSize))
-  const levels: { start: number; end: number; count: number; gain: number }[] = []
-  for (let frame = 0; frame < voiced.length; frame += framesPerWindow) {
+  const frameSize = Math.max(1, Math.round(sampleRate * .05))
+  const frames = Math.ceil(samples.length / frameSize)
+  const energy = new Float64Array(frames)
+  const counts = new Uint32Array(frames)
+  let speechEnergy = 0
+  let speechSamples = 0
+  for (let frame = 0; frame < frames; frame++) {
     const start = frame * frameSize
-    const end = Math.min(samples.length, (frame + framesPerWindow) * frameSize)
-    let energy = 0
+    const end = Math.min(samples.length, start + frameSize)
+    let power = 0
+    for (let i = start; i < end; i++) power += samples[i] ** 2
+    if (power < speechFloor ** 2 * (end - start)) continue
+    energy[frame] = power
+    counts[frame] = end - start
+    speechEnergy += power
+    speechSamples += end - start
+  }
+  if (!speechSamples) return
+
+  const speechRms = Math.sqrt(speechEnergy / speechSamples)
+  const gains = energy.map((_, frame) => {
+    let power = 0
     let count = 0
-    for (let n = frame; n < frame + framesPerWindow && n < voiced.length; n++) {
-      const from = n * frameSize
-      const to = Math.min(end, from + frameSize)
-      let power = 0
-      for (let i = from; i < to; i++) power += samples[i] ** 2
-      if (power < .008 ** 2 * (to - from)) continue
-      voiced[n] = 1
-      count += to - from
-      energy += power
+    for (let neighbour = Math.max(0, frame - 4); neighbour <= Math.min(frames - 1, frame + 4); neighbour++) {
+      const weight = 5 - Math.abs(neighbour - frame)
+      power += energy[neighbour] * weight
+      count += counts[neighbour] * weight
     }
-    levels.push({ start, end, count, gain: count ? speechTarget / Math.sqrt(energy / count) : 1 })
+    return count ? Math.max(.45, Math.min(2.2, (speechRms / Math.sqrt(power / count)) ** .8)) : 1
+  })
+
+  let leveledEnergy = 0
+  let peak = 0
+  for (let frame = 0; frame < frames; frame++) {
+    const start = frame * frameSize
+    const end = Math.min(samples.length, start + frameSize)
+    const before = (gains[frame - 1] ?? gains[frame])
+    const after = (gains[frame + 1] ?? gains[frame])
+    const from = (before + gains[frame]) / 2
+    const to = (gains[frame] + after) / 2
+    const increment = (to - from) / frameSize
+    for (let i = start; i < end; i++) {
+      const sample = samples[i] * (from + (i - start) * increment)
+      samples[i] = sample
+      peak = Math.max(peak, Math.abs(sample))
+      if (counts[frame]) leveledEnergy += sample * sample
+    }
   }
 
-  const ratio = 10 ** (QWEN_SPEECH_RANGE_DB / 40)
-  for (const [index, { start, end, count, gain }] of levels.entries()) {
-    if (!count) continue
-    const ramp = Math.max(1, Math.min(Math.round(sampleRate * .004), Math.floor((end - start) / 2)))
-    const left = levels[index - 1]?.count ? Math.min(gain, levels[index - 1].gain) : gain
-    const right = levels[index + 1]?.count ? Math.min(gain, levels[index + 1].gain) : gain
-
-    function apply(center: number, write: boolean) {
+  let gain = speechTarget / Math.sqrt(leveledEnergy / speechSamples)
+  if (peak * gain > peakKnee) {
+    // A soft knee protects exceptional peaks without flattening their shape.
+    // Match the same RMS target after the knee has been applied.
+    let lo = gain
+    let hi = gain * 4
+    for (let step = 0; step < 12; step++) {
+      const probe = (lo + hi) / 2
       let power = 0
-      for (let i = start; i < end; i++) {
-        const fadeIn = (i - start) / ramp
-        const fadeOut = (end - 1 - i) / ramp
-        const scale = fadeIn < 1 ? left + (center - left) * fadeIn
-          : fadeOut < 1 ? right + (center - right) * fadeOut : center
-        const active = voiced[Math.floor(i / frameSize)]
-        const value = Math.max(-peakCeiling, Math.min(peakCeiling, samples[i] * (active ? scale : Math.min(1, scale))))
-        if (active) power += value * value
-        if (write) samples[i] = value
+      for (let frame = 0; frame < frames; frame++) {
+        if (!counts[frame]) continue
+        const start = frame * frameSize
+        for (let i = start; i < start + counts[frame]; i++) power += softPeak(samples[i] * probe) ** 2
       }
-      return Math.sqrt(power / count)
+      if (power < speechTarget ** 2 * speechSamples) lo = probe
+      else hi = probe
     }
-
-    let center = gain
-    const rms = apply(center, false)
-    if (rms < speechTarget / ratio || rms > speechTarget * ratio) {
-      // An isolated loud onset can dominate a ramp's energy. Tighten the
-      // estimate using the same peak ceiling that will be used for playback.
-      let lo = rms < speechTarget ? center : 0
-      let hi = rms < speechTarget ? center * 16 : center
-      for (let step = 0; step < 12; step++) {
-        const probe = (lo + hi) / 2
-        if (apply(probe, false) < speechTarget) lo = probe
-        else hi = probe
-      }
-      center = (lo + hi) / 2
-    }
-    apply(center, true)
+    gain = (lo + hi) / 2
   }
+  for (let i = 0; i < samples.length; i++) samples[i] = softPeak(samples[i] * gain)
 }

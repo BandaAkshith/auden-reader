@@ -150,7 +150,7 @@ try {
   signal.fill(.5, 350, 450)
   assert.equal(trimAudioPadding(signal, 1000).length, 235)
   assert.equal(trimAudioPadding(new Float32Array(100), 1000).length, 100)
-  const { stretchSpeech, levelQwenSpeech, QWEN_SPEECH_RANGE_DB, QWEN_SPEECH_WINDOW_SECONDS } = await import(pathToFileURL(join(temporary, 'narrationAudio.mjs')))
+  const { stretchSpeech, levelQwenSpeech, QWEN_SPEECH_LEVEL_DBFS } = await import(pathToFileURL(join(temporary, 'narrationAudio.mjs')))
   const sampleRate = 24_000
   const pitch = 145
   const tone = Float32Array.from({ length: sampleRate }, (_, i) => .1 * Math.sin(i * 2 * Math.PI * pitch / sampleRate))
@@ -163,24 +163,24 @@ try {
     assert(Math.abs(cycles * sampleRate / stretched.length - pitch) < 5)
     assert(stretched.every(Number.isFinite))
   }
-  const speechWindow = Math.round(QWEN_SPEECH_WINDOW_SECONDS * sampleRate)
-  const speechFrames = [.022, .86, .05, 0, .33, .014, .5]
-  function speechLevel(frame) {
-    return 10 * Math.log10(frame.reduce((sum, sample) => sum + sample ** 2, 0) / frame.length)
+  const frameSize = sampleRate / 20
+  for (const amplitudes of [[.022, .08, .04], [.5, .08, .86], [.15, .4, .08]]) {
+    const clip = Float32Array.from({ length: sampleRate * 4 }, (_, index) =>
+      (amplitudes[Math.floor(index / sampleRate)] ?? 0) * Math.sin(index * .07))
+    const source = clip.slice()
+    levelQwenSpeech(clip, sampleRate)
+    const speech = clip.subarray(0, sampleRate * 3)
+    const level = 10 * Math.log10(speech.reduce((sum, sample) => sum + sample ** 2, 0) / speech.length)
+    assert(Math.abs(level - QWEN_SPEECH_LEVEL_DBFS) < .01, 'Different clips must reach the same fixed speech level')
+    assert.equal(clip.length, source.length, 'Leveling must preserve timing')
+    assert(clip.subarray(sampleRate * 3).every(sample => sample === 0), 'Leveling must preserve pauses')
+    assert(clip.every(value => Math.abs(value) < .961))
+    for (let index = frameSize; index < sampleRate * 3; index += frameSize) {
+      if (Math.min(Math.abs(source[index]), Math.abs(source[index - 1])) < .002) continue
+      assert(Math.abs(clip[index] / source[index] - clip[index - 1] / source[index - 1]) < .01,
+        'The gain must stay continuous at frame boundaries')
+    }
   }
-  const waveform = Float32Array.from({ length: speechWindow * speechFrames.length }, (_, i) =>
-    speechFrames[Math.floor(i / speechWindow)] * Math.sin(i * .07))
-  const before = waveform.slice()
-  levelQwenSpeech(waveform, sampleRate)
-  assert.equal(waveform.length, before.length, 'Leveling must preserve timing')
-  const levels = speechFrames.flatMap((amplitude, index) => {
-    const frame = waveform.subarray(index * speechWindow, (index + 1) * speechWindow)
-    if (amplitude) return [speechLevel(frame)]
-    assert(frame.every(value => value === 0), 'Leveling must keep silence silent')
-    return []
-  })
-  assert(Math.max(...levels) - Math.min(...levels) <= QWEN_SPEECH_RANGE_DB)
-  assert(waveform.every(value => Math.abs(value) < .961))
   const { acousticWord, forcedWordSpans, wordAt, wordRanges, wordStartAt } = await import(pathToFileURL(join(temporary, 'wordTiming.mjs')))
   const { utteranceWords } = await import(pathToFileURL(join(temporary, 'wordAlignment.mjs')))
   assert.deepEqual(wordRanges('“We’re ready.”').map(word => word.text), ['We’re', 'ready'])
