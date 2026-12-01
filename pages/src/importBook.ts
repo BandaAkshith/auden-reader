@@ -1,4 +1,4 @@
-import type { Format, ImportedBook, OutlineEntry } from './library'
+import type { Format, ImportedBook, OutlineEntry, PdfIllustration } from './library'
 import { chapterIndices, looksLikeHeading } from './chapters'
 
 const MAX_BYTES = 60 * 1024 * 1024
@@ -86,6 +86,24 @@ function splitPassages(text: string) {
     // Bound speech and rendering work even for single-line text and PDF pages.
     return remaining.match(/.{1,900}(?:\s|$)|.{1,900}/gs)!.map(part => part.trim()).filter(Boolean)
   })
+}
+
+export async function extractPdfIllustrations(file: Blob, passageCount: number, signal: AbortSignal,
+  progress: (status: string) => void): Promise<PdfIllustration[]> {
+  const { pdfText, pageIllustrations } = await import('./pdf')
+  const images: PdfIllustration[] = []
+  let at = 0
+  let bytes = 0
+  await pdfText(file, status => progress(status.replace('Reading PDF', 'Finding illustrations on PDF')), async (page, text) => {
+    signal.throwIfAborted()
+    for (const image of await pageIllustrations(page, signal)) {
+      bytes += image.size
+      if (bytes > 128 * 1024 * 1024) throw new Error('The extracted illustrations exceed 128 MB.')
+      images.push({ page: page.pageNumber, at: Math.min(at, passageCount - 1), after: at >= passageCount, image })
+    }
+    at += splitPassages(text).length
+  })
+  return images
 }
 
 export async function importBook(file: File, progress: (status: string) => void): Promise<ImportedBook> {

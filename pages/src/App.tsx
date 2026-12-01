@@ -1,7 +1,7 @@
 import { type CSSProperties, lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDownToLine, ArrowLeft, ArrowRight, BookOpen, Bookmark, Check, List, Maximize2, Minimize2, Pencil, ChevronLeft, ChevronRight, FileText, Headphones, LibraryBig, LockKeyhole, Pause, Play, Plus, Search, Square, StickyNote, Timer, Trash2, Upload, X, Moon, Sun, RotateCcw, SkipForward, Settings2, UserRound } from 'lucide-react'
-import { importBook } from './importBook'
-import { listBooks, readOriginal, readPassages, removeBook, storeBook, updateBook, type Book, type OutlineEntry } from './library'
+import { extractPdfIllustrations, importBook } from './importBook'
+import { listBooks, readIllustrations, readOriginal, readPassages, removeBook, saveIllustrations, storeBook, updateBook, type Book, type OutlineEntry, type PdfIllustration } from './library'
 import { sample } from './sample'
 import { useNarration, type Position } from './useNarration'
 import { bookStructure, paginate, splitSentences, type PageFragment } from './readingLayout'
@@ -339,6 +339,42 @@ function Reader({ book, passages, dark, toggleTheme, save, onBack }: {
   const [note, setNote] = useState('')
   const [draft, setDraft] = useState<{ cursor: number; id?: string }>()
   const [message, setMessage] = useState('')
+  const [illustrations, setIllustrations] = useState<PdfIllustration[]>()
+  const [showIllustrations, setShowIllustrations] = useState(true)
+  const [illustrationStatus, setIllustrationStatus] = useState('')
+  const illustrationRequest = useRef<AbortController | null>(null)
+  const [artwork, setArtwork] = useState<(Omit<PdfIllustration, 'image'> & { url: string; id: number })[]>([])
+  useEffect(() => {
+    if (book.format !== 'PDF') return
+    let active = true
+    void readIllustrations(book.id).then(images => { if (active) setIllustrations(images) }).catch(() => undefined)
+    return () => { active = false; illustrationRequest.current?.abort() }
+  }, [book.id, book.format])
+  useEffect(() => {
+    const urls = (illustrations ?? []).map(({ image, ...item }, id) => ({ ...item, id, url: URL.createObjectURL(image) }))
+    setArtwork(urls)
+    return () => { for (const { url } of urls) URL.revokeObjectURL(url) }
+  }, [illustrations])
+  async function loadIllustrations() {
+    if (illustrationRequest.current) return
+    const request = new AbortController()
+    illustrationRequest.current = request
+    setIllustrationStatus('Scanning the original PDF for illustrations…')
+    try {
+      const original = await readOriginal(book.id)
+      if (!original) throw new Error('The original PDF is unavailable.')
+      const images = await extractPdfIllustrations(original, passages.length, request.signal, setIllustrationStatus)
+      request.signal.throwIfAborted()
+      await saveIllustrations(book.id, images)
+      setIllustrations(images)
+      setShowIllustrations(true)
+      setIllustrationStatus(images.length ? '' : 'No embedded illustrations were found.')
+    } catch (error) {
+      if (!request.signal.aborted) setIllustrationStatus(error instanceof Error ? error.message : 'Illustrations could not be extracted.')
+    } finally {
+      illustrationRequest.current = null
+    }
+  }
   const [font, setFont] = usePreference<number>('font-size', 20, [17, 20, 25, 31])
   const [paper, setPaper] = usePreference('paper', 'match' as typeof papers[number], papers)
   const previousTheme = useRef(dark)
@@ -452,7 +488,8 @@ function Reader({ book, passages, dark, toggleTheme, save, onBack }: {
     if (follow) go(point.index, previous?.index !== point.index, point.offset, false)
     pendingProgress.current = point
     progressTimer.current ??= window.setTimeout(flushProgress, 1500)
-  }, setMessage, index => structure.printedPassages.has(index) || index === structure.printed, nextChapter)
+  }, setMessage, index => structure.printedPassages.has(index) || index === structure.printed, nextChapter,
+  book.format === 'PDF' ? book.id : undefined)
 
   useEffect(() => {
     if (narration.state === 'idle' || narration.state === 'paused') flushProgress()
@@ -519,7 +556,8 @@ function Reader({ book, passages, dark, toggleTheme, save, onBack }: {
 
   useEffect(() => {
     if (follow && layout === 'scroll' && narration.state === 'playing' && narration.boundary) {
-      text.current?.querySelector('mark')?.scrollIntoView({ block: 'nearest' })
+      const highlighted = text.current?.querySelector('mark, .narration-sentence')
+      highlighted?.scrollIntoView({ block: 'nearest' })
     }
   }, [follow, layout, narration.boundary, narration.state])
 
@@ -610,16 +648,31 @@ function Reader({ book, passages, dark, toggleTheme, save, onBack }: {
         const displayed = passage.slice(from, to)
         const markStart = boundary && Math.max(from, boundary.start)
         const markEnd = boundary && Math.min(to, boundary.end)
-        return <span key={from} className="read-sentence" role="button" tabIndex={0} title="Listen from here"
+        const sentenceHighlight = boundary?.sentence && markStart < markEnd
+        return <span key={from} className={sentenceHighlight ? 'read-sentence narration-sentence' : 'read-sentence'} role="button" tabIndex={0} title="Listen from here"
           onClick={event => listenAtPointer(event, index, from, displayed)}
           onKeyDown={event => {
             if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); listenHere(index, from) }
-          }}>{boundary && markStart < markEnd
+          }}>{boundary && !boundary.sentence && markStart < markEnd
             ? <>{passage.slice(from, markStart)}<mark>{passage.slice(markStart, markEnd)}</mark>{passage.slice(markEnd, to)}</>
             : displayed}</span>
       })}
     </Element>
   }
+
+  function renderArt(art: typeof artwork[number]) {
+    return <figure className="pdf-illustration" key={art.id}>
+      <a href={art.url} target="_blank" rel="noreferrer" aria-label={`Open illustration from PDF page ${art.page}`}>
+        <img src={art.url} alt={`Illustration from PDF page ${art.page}`} loading="lazy" />
+      </a>
+      <figcaption>PDF page {art.page}</figcaption>
+    </figure>
+  }
+
+  const pageArt = layout === 'scroll' || !showIllustrations ? [] : artwork.filter(art => {
+    const leafIndex = pages.pageAt(art.at, art.after ? passages[art.at]?.length ?? 0 : 0)
+    return Math.floor(leafIndex / pageColumns) === page
+  })
 
   const pageNavigation = (label: string, quick = false) => <nav className={`page-controls ${quick ? 'quick-pages' : ''}`} aria-label={label}>
     <button className="secondary compact" disabled={page === 0} onClick={() => openPage(page - 1)}><ChevronLeft size={16} /> Previous</button>
@@ -679,8 +732,15 @@ function Reader({ book, passages, dark, toggleTheme, save, onBack }: {
         <button className="icon-button" title="Toggle bookmark" aria-label="Toggle bookmark" aria-pressed={book.bookmarks.includes(cursor)} onClick={bookmark}><Bookmark size={19} /></button>
         <button className="icon-button" title="Notes and bookmarks" aria-label="Notes and bookmarks" aria-pressed={panel === 'notes'} onClick={() => togglePanel('notes')}><StickyNote size={19} /></button>
         {book.format === 'PDF' && <button className="secondary compact" aria-pressed={panel === 'original'} onClick={() => { setSourcePage(1); togglePanel('original') }}>Original PDF</button>}
+        {book.format === 'PDF' && <button className="secondary compact"
+          disabled={Boolean(illustrationRequest.current) || illustrations?.length === 0}
+          aria-pressed={illustrations?.length ? showIllustrations : undefined}
+          onClick={() => illustrations ? setShowIllustrations(value => !value) : void loadIllustrations()}>
+          {illustrations?.length ? showIllustrations ? 'Hide illustrations' : 'Show illustrations' : 'Extract PDF illustrations'}
+        </button>}
       </div>
     </div>
+    {illustrationStatus && <p className="reader-message" role="status">{illustrationStatus}</p>}
     <div className="reading-progress"><progress value={cursor + 1} max={passages.length} aria-label="Reading progress" /><span>{cursor + 1} / {passages.length} passages</span></div>
     <div className="reader-tools"><label>Layout <select value={layout} onChange={event => { setLayout(event.target.value as typeof layout); setScrollTarget({ index: cursor }) }}><option value="single">Single page</option><option value="spread">Two-page spread</option><option value="scroll">Continuous scroll</option></select></label>
       <button className="secondary compact" aria-expanded={appearance} onClick={() => setAppearance(value => !value)}>Appearance</button>
@@ -722,7 +782,12 @@ function Reader({ book, passages, dark, toggleTheme, save, onBack }: {
         <div className={`reading-paper book-stage ${paper} ${typeface} ${layout === 'scroll' ? 'scroll-paper' : 'paged-paper'}`}
           ref={text} style={{ fontSize: font, lineHeight: spacing, '--leaf-height': `${paperHeight}px` } as CSSProperties}>
           {layout === 'scroll' ? <div className="scroll-leaf">
-            {passages.slice(first, first + sectionSize).map((passage, offset) => renderPassage({ index: first + offset, from: 0, to: passage.length }))}
+            {passages.slice(first, first + sectionSize).flatMap((passage, offset) => {
+              const index = first + offset
+              const images = showIllustrations ? artwork.filter(art => art.at === index) : []
+              return [...images.filter(art => !art.after).map(renderArt),
+                renderPassage({ index, from: 0, to: passage.length }), ...images.filter(art => art.after).map(renderArt)]
+            })}
           </div> : <div className={`book-binding ${pageColumns === 2 ? 'facing-pages' : 'single-leaf'}`}
             onTouchStart={event => {
               if (event.touches.length === 1) swipeStart.current = { x: event.touches[0].clientX, y: event.touches[0].clientY }
@@ -756,12 +821,13 @@ function Reader({ book, passages, dark, toggleTheme, save, onBack }: {
               onClick={() => { if (performance.now() - lastSwipe.current >= 350) openPage(page + 1) }}><ChevronRight size={16} /></button>
           </div>}
         </div>
+        {pageArt.length > 0 && <section className="pdf-artwork" aria-label="PDF illustrations on this page">{pageArt.map(renderArt)}</section>}
         {pageNavigation('Reader pages')}
       </>}
     <div className={`player ${collapsed ? '' : 'player-settings-open'}`}>
       <div className="player-main"><span className="player-icon"><Headphones size={19} /></span><div><strong>{narration.speaker === 'device' ? 'Device voice' : narration.speaker === 'natural' || preparing ? narration.engine === 'qwen' ? 'Qwen3-TTS' : 'Kokoro' : 'Audiobook'}</strong>
         <small>{preparing ? (narration.state === 'loading' ? 'Preparing narration' : 'Buffering next clip') : `Passage ${(narration.state !== 'idle' && speakingPosition.current ? speakingPosition.current.index : cursor) + 1}`}</small></div>
-        <button className="primary compact" disabled={!narration.supported} onClick={() => narration.toggle(position)}>{narration.state === 'playing' || preparing ? <Pause size={16} /> : <Play size={16} />} {actionName}</button>
+        <button className="primary compact" disabled={!narration.supported || narration.preparingBook} onClick={() => narration.toggle(position)}>{narration.state === 'playing' || preparing ? <Pause size={16} /> : <Play size={16} />} {actionName}</button>
         <button className="icon-button" disabled={narration.state === 'idle'} aria-label="Stop narration" onClick={() => { narration.stop(); setMessage('') }}><Square size={15} /></button>
         <button className="secondary compact" aria-expanded={!collapsed} onClick={() => setCollapsed(value => !value)}>{collapsed ? 'Audio settings' : 'Hide settings'}</button>
         <label className="autoplay-toggle"><input type="checkbox" checked={narration.autoplay} onChange={event => narration.setAutoplay(event.target.checked)} /> Autoplay</label></div>
@@ -769,11 +835,19 @@ function Reader({ book, passages, dark, toggleTheme, save, onBack }: {
         <button className="icon-button" aria-label="Back 10 seconds in this clip" onClick={() => narration.seek(narration.clock.elapsed - 10)}><RotateCcw size={16} /></button>
         <span>{clipSeconds(narration.clock.elapsed)}</span><input type="range" aria-label="Position in current audio clip" min={0} max={narration.clock.duration} step=".1" value={narration.clock.elapsed} onChange={event => narration.seek(Number(event.target.value))} /><span>{clipSeconds(narration.clock.duration)}</span>
       </div>}
+      {book.format === 'PDF' && narration.engine === 'qwen' && <div className="reader-message">
+        {narration.archive?.complete ? <span><Check size={14} /> Full PDF audio saved · {narration.qwenVoice}</span>
+          : <><button className="secondary compact" disabled={!narration.supported || narration.state !== 'idle'}
+            onClick={narration.preparingBook ? () => { narration.stop(); setMessage('Preparation paused. Saved audio is kept.') } : narration.prepareFullBook}>
+            {narration.preparingBook ? 'Pause PDF preparation' : narration.archive?.count ? 'Resume PDF preparation' : 'Prepare full PDF audio'}
+          </button><span>Wait for the entire PDF to be ready, then Listen plays from saved audio.
+            {book.wordCount > 10000 && ` Estimated storage ${(book.wordCount * 60 * 48000 / QWEN_NARRATION_WORDS_PER_MINUTE / 1e9).toFixed(1)} GB.`}</span></>}
+      </div>}
       {!collapsed && <>
         <div className="player-options">
           <label>Engine <select value={narration.engine} onChange={event => { narration.stop(); setMessage(''); narration.setEngine(event.target.value as typeof narration.engine) }}>{voiceEngines.map(value => <option key={value} value={value}>{voiceEngineLabels[value]}</option>)}</select></label>
           {narration.engine === 'qwen'
-            ? <label>Voice <select value={narration.qwenVoice} onChange={event => narration.setQwenVoice(event.target.value as QwenVoice)}>{qwenVoices.map(value => <option key={value}>{value}</option>)}</select></label>
+            ? <label>Voice <select disabled={narration.preparingBook} value={narration.qwenVoice} onChange={event => narration.setQwenVoice(event.target.value as QwenVoice)}>{qwenVoices.map(value => <option key={value}>{value}</option>)}</select></label>
             : narration.engine !== 'device'
             ? <label>Voice <select value={narration.naturalVoice} onChange={event => narration.setNaturalVoice(event.target.value as NaturalVoiceChoice)}>{Object.entries(naturalVoiceChoices).map(([id, title]) => <option key={id} value={id}>{title}</option>)}</select></label>
             : <label>Voice <select value={narration.voiceKey} onChange={event => { narration.stop(); narration.setVoiceKey(event.target.value) }}><option value="">Device default</option>{narration.voices.map(voice => <option key={voice.voiceURI} value={voice.voiceURI}>{voice.name}</option>)}</select></label>}
@@ -781,7 +855,7 @@ function Reader({ book, passages, dark, toggleTheme, save, onBack }: {
             onClick={() => void narration.prepareQwen()}>{narration.qwenPreparation ? 'Checking Qwen…' : 'Check Qwen connection'}</button>
           : narration.engine !== 'device' && <button className="secondary compact" disabled={!narration.supported || narration.preparation !== 'idle' || narration.state !== 'idle'}
             onClick={() => void narration.prepareKokoro()}>{narration.preparation === 'ready' ? 'Kokoro ready' : narration.preparation === 'preparing' ? 'Preparing Kokoro…' : 'Prepare Kokoro'}</button>}
-          <button className="secondary compact" disabled={!narration.supported || narration.state === 'loading'} onClick={() => narration.play(position, true)}>Preview voice</button>
+          <button className="secondary compact" disabled={!narration.supported || narration.state === 'loading' || narration.preparingBook} onClick={() => narration.play(position, true)}>Preview voice</button>
           {narration.engine === 'qwen' ? <p>Narration pace · {QWEN_NARRATION_WORDS_PER_MINUTE} words/min</p>
             : <label>Speed <select value={narration.rate} onChange={event => narration.setRate(Number(event.target.value))}>{readingRates.map(value => <option key={value} value={value}>{value}×</option>)}</select></label>}
           <label><Timer size={15} /> Sleep timer <select value={narration.minutes} onChange={event => narration.setSleepTimer(Number(event.target.value))}><option value={0}>Off</option><option value={-1}>End of chapter</option><option value={15}>15 min</option><option value={30}>30 min</option><option value={60}>60 min</option></select></label>

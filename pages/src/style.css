@@ -554,3 +554,11 @@ progress::-webkit-progress-value { background: #557760 }
   text-underline-offset: .14em;
   box-decoration-break: clone;
 }
+
+.pdf-artwork { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: 1.25rem; padding: 1rem; }
+.pdf-artwork .pdf-illustration { margin: .35rem auto; max-width: 26rem; }
+.pdf-artwork .pdf-illustration img { max-height: 20rem; }
+.pdf-illustration { margin: 1rem auto; text-align: center; max-width: min(100%, 34rem); }
+.pdf-illustration img { max-width: 100%; max-height: 32rem; object-fit: contain; border-radius: .35rem; }
+.pdf-illustration figcaption { margin-top: .4rem; font: .8rem system-ui, sans-serif; opacity: .75; }
+.narration-sentence { background: color-mix(in srgb, currentColor 10%, transparent); border-radius: .16em; }

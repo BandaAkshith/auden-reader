@@ -23,6 +23,8 @@ PDF imports require an extractable text layer. EPUB imports support text in stan
 
 The reader offers a bound single page, a facing-page spread, and a continuous view with up to 40 passages per section. Auden detects common chapter titles and uses heading structure from EPUB and DOCX where available. Display and narration preferences are remembered on the device. Word highlighting depends on the device voice reporting speech boundaries.
 
+For an imported PDF with its original file saved, **Extract PDF illustrations** adds embedded images to the reading view. Auden places them with their source pages and keeps them out of the speech transcript. In continuous scroll, illustrations appear among the passages.
+
 Reading insights measure time while the reader is visible, with a weekly summary and CSV export. A library backup ZIP includes extracted document text, original PDFs, saved positions, bookmarks, and notes. Restoring a browser backup adds missing document IDs and leaves existing documents in place. The desktop FastAPI account backup is a separate format.
 
 ## Audiobook player
@@ -64,3 +66,5 @@ Keep the companion running while listening. The first start downloads the model 
 The Qwen companion renders groups of utterances with native MLX batching and sends each finished clip as soon as it is available. It warms up the default voice at startup and holds a small in-memory cache for replay and nearby seeks. When the build includes the word model and ONNX Runtime is installed, the companion runs acoustic inference locally in parallel with Qwen; other setups can align in the browser. Total generation time depends on the Mac, the selected passage, and playback speed.
 
 Kokoro and Qwen retry a failed clip at the same reading position. If generation repeatedly fails, Resume retries the affected passage with the selected engine.
+
+For a PDF, **Prepare full PDF audio** saves the selected Qwen voice and word timings in this browser before playback. You can pause and resume preparation, including after reopening the document. Once the entire PDF is ready, **Listen** reads the saved clips and stops relying on generation to refill audio. The preparation controls show an approximate storage estimate for large books. Generated audio is specific to the selected voice and browser library, and is excluded from library backup ZIPs. The reader highlights the current sentence when it cannot confidently time a specific word.

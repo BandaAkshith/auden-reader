@@ -1,4 +1,6 @@
 import { profile } from './accounts'
+import type { NarrationBatch, Position } from './playbackClips'
+import type { TimedWord } from './wordTiming'
 
 export type Format = 'PDF' | 'EPUB' | 'DOCX' | 'TXT'
 
@@ -21,17 +23,24 @@ export type Book = {
 }
 
 export type ImportedBook = { book: Book; passages: string[]; original?: Blob }
+export type PdfIllustration = { page: number; at: number; after?: boolean; image: Blob }
+export type PreparedClip = { clip: NarrationBatch; rate: number; pcm: Int16Array; words: TimedWord[] }
+export type NarrationProgress = { next: Position; count: number; complete: boolean }
 
 let database: Promise<IDBDatabase> | undefined
 
 function openLibrary() {
   database ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(profile ? `auden-pages-library:${profile.id}` : 'auden-pages-library', 1)
+    const request = indexedDB.open(profile ? `auden-pages-library:${profile.id}` : 'auden-pages-library', 2)
     request.onupgradeneeded = () => {
       const db = request.result
-      db.createObjectStore('books', { keyPath: 'id' })
-      db.createObjectStore('texts')
-      db.createObjectStore('originals')
+      if (!db.objectStoreNames.contains('books')) {
+        db.createObjectStore('books', { keyPath: 'id' })
+        db.createObjectStore('texts')
+        db.createObjectStore('originals')
+      }
+      db.createObjectStore('illustrations')
+      db.createObjectStore('narration')
     }
     request.onsuccess = () => {
       const db = request.result
@@ -114,9 +123,58 @@ export async function updateBook(id: string, patch: Partial<Pick<Book, 'cursor' 
 
 export async function removeBook(id: string) {
   const db = await openLibrary()
-  const stores = ['books', 'texts', 'originals']
+  const stores = ['books', 'texts', 'originals', 'illustrations', 'narration']
   const transaction = db.transaction(stores, 'readwrite')
   const done = committed(transaction)
-  for (const store of stores) transaction.objectStore(store).delete(id)
+  for (const store of stores) {
+    transaction.objectStore(store).delete(store === 'narration' ? IDBKeyRange.bound([id], [id, []], false, true) : id)
+  }
   return done
+}
+
+export async function readIllustrations(id: string): Promise<PdfIllustration[] | undefined> {
+  const db = await openLibrary()
+  return result(db.transaction('illustrations').objectStore('illustrations').get(id))
+}
+
+export async function saveIllustrations(id: string, images: PdfIllustration[]) {
+  const db = await openLibrary()
+  const tx = db.transaction('illustrations', 'readwrite')
+  tx.objectStore('illustrations').put(images, id)
+  return committed(tx)
+}
+
+const narrationVersion = 1
+const narrationPrefix = (id: string, voice: string) => [id, narrationVersion, voice]
+const narrationKey = (id: string, voice: string, point: Position) => [...narrationPrefix(id, voice), point.index, point.offset]
+const progressKey = (id: string, voice: string) => narrationKey(id, voice, { index: -1, offset: 0 })
+
+export async function readNarrationProgress(id: string, voice: string): Promise<NarrationProgress | undefined> {
+  const db = await openLibrary()
+  return result(db.transaction('narration').objectStore('narration').get(progressKey(id, voice)))
+}
+
+export async function savePreparedClip(id: string, voice: string, clip: PreparedClip, progress: NarrationProgress) {
+  const db = await openLibrary()
+  const tx = db.transaction('narration', 'readwrite')
+  const store = tx.objectStore('narration')
+  store.put(clip, narrationKey(id, voice, clip.clip.point))
+  const key = progressKey(id, voice)
+  const previous = store.get(key)
+  previous.onsuccess = () => {
+    if ((previous.result?.count ?? 0) < progress.count) store.put(progress, key)
+  }
+  return committed(tx)
+}
+
+export async function readPreparedClip(id: string, voice: string, point: Position): Promise<PreparedClip | undefined> {
+  const db = await openLibrary()
+  return result(db.transaction('narration').objectStore('narration').get(narrationKey(id, voice, point)))
+}
+
+export async function findPreparedClip(id: string, voice: string, point: Position): Promise<PreparedClip | undefined> {
+  const db = await openLibrary()
+  const store = db.transaction('narration').objectStore('narration')
+  const range = IDBKeyRange.bound([...narrationPrefix(id, voice), 0], narrationKey(id, voice, point))
+  return (await result(store.openCursor(range, 'prev')))?.value
 }
