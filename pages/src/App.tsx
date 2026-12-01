@@ -4,6 +4,7 @@ import { extractPdfIllustrations, importBook } from './importBook'
 import { listBooks, readIllustrations, readOriginal, readPassages, removeBook, saveIllustrations, storeBook, updateBook, type Book, type OutlineEntry, type PdfIllustration } from './library'
 import { sample } from './sample'
 import { useNarration, type Position } from './useNarration'
+import { ROLLING_START_SECONDS } from './rollingNarration'
 import { bookStructure, paginate, splitSentences, type PageFragment } from './readingLayout'
 import { naturalVoiceChoices, type NaturalVoiceChoice } from './voiceCatalog'
 import { TARGET_READY_BUFFER_BATCHES } from './playbackClips'
@@ -836,11 +837,12 @@ function Reader({ book, passages, dark, toggleTheme, save, onBack }: {
         <span>{clipSeconds(narration.clock.elapsed)}</span><input type="range" aria-label="Position in current audio clip" min={0} max={narration.clock.duration} step=".1" value={narration.clock.elapsed} onChange={event => narration.seek(Number(event.target.value))} /><span>{clipSeconds(narration.clock.duration)}</span>
       </div>}
       {book.format === 'PDF' && narration.engine === 'qwen' && <div className="reader-message">
-        {narration.archive?.complete ? <span><Check size={14} /> Full PDF audio saved · {narration.qwenVoice}</span>
+        {narration.archive?.complete ? <><button className="secondary compact" disabled={!narration.supported || narration.state !== 'idle'}
+          onClick={() => narration.playSaved(position)}>Play saved audio</button><span><Check size={14} /> Full PDF audio saved · {narration.qwenVoice}</span></>
           : <><button className="secondary compact" disabled={!narration.supported || narration.state !== 'idle'}
             onClick={narration.preparingBook ? () => { narration.stop(); setMessage('Preparation paused. Saved audio is kept.') } : narration.prepareFullBook}>
             {narration.preparingBook ? 'Pause PDF preparation' : narration.archive?.count ? 'Resume PDF preparation' : 'Prepare full PDF audio'}
-          </button><span>Wait for the entire PDF to be ready, then Listen plays from saved audio.
+          </button><span>Save audio for the entire PDF in this browser.
             {book.wordCount > 10000 && ` Estimated storage ${(book.wordCount * 60 * 48000 / QWEN_NARRATION_WORDS_PER_MINUTE / 1e9).toFixed(1)} GB.`}</span></>}
       </div>}
       {!collapsed && <>
@@ -868,7 +870,10 @@ function Reader({ book, passages, dark, toggleTheme, save, onBack }: {
           ? 'Automatic starts with a device voice when needed and switches to Kokoro when a clip is ready.'
           : 'Kokoro generates a short opening clip, then prepares the next clips while you listen.'}</p>}
       </>}
-      {narration.buffered > 0 && <div className="reader-message"><Check size={14}/> {narration.engine === 'qwen'
+      {narration.rollingBuffer ? <div className="reader-message"><Check size={14}/> {narration.rollingBuffer.priming
+        ? `Preparing rolling playback · ${clipSeconds(Math.min(narration.rollingBuffer.seconds, ROLLING_START_SECONDS))} / ${clipSeconds(ROLLING_START_SECONDS)} ready`
+        : `${clipSeconds(narration.rollingBuffer.seconds)} of audio buffered`}</div>
+        : narration.buffered > 0 && <div className="reader-message"><Check size={14}/> {narration.engine === 'qwen'
         ? `${narration.buffered} ${narration.buffered === 1 ? 'clip' : 'clips'} ready ahead`
         : `${narration.buffered} of ${TARGET_READY_BUFFER_BATCHES} batches ready ahead`}</div>}
       {narration.speaker === 'natural' && narration.playingVoice &&

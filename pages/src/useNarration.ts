@@ -8,6 +8,7 @@ import { levelQwenSpeech, matchQwenPace, paceAlignedQwenSentences, stretchSpeech
 import { createWordAligner, utteranceWords } from './wordAlignment'
 import { wordAt, wordRanges, type TimedWord } from './wordTiming'
 import { findPreparedClip, readNarrationProgress, readPreparedClip, savePreparedClip, type NarrationProgress } from './library'
+import { ROLLING_START_SECONDS, rollingWindow } from './rollingNarration'
 
 export type { Position } from './playbackClips'
 type AudioData = { samples: Float32Array; sampleRate: number }
@@ -65,6 +66,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
   const [boundary, setBoundary] = useState<{ index: number; start: number; end: number; sentence?: boolean } | null>(null)
   const [minutes, setMinutes] = useState(0)
   const [buffered, setBuffered] = useState(0)
+  const [rollingBuffer, setRollingBuffer] = useState<{ priming: boolean; seconds: number }>()
   const [preparation, setPreparation] = useState<'idle' | 'preparing' | 'ready'>('idle')
   const [qwenPreparation, setQwenPreparation] = useState(false)
   const [preparingBook, setPreparingBook] = useState(false)
@@ -93,6 +95,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
   const aligner = useRef<ReturnType<typeof createWordAligner> | null>(null)
   const recentQwen = useRef(new Map<string, { audio: AudioBuffer; words: TimedWord[] }>())
   const seekWord = useRef<((point: Position) => boolean) | null>(null)
+  const savedPlayback = useRef(false)
 
   useEffect(() => {
     if (!pdfId || engine !== 'qwen') return
@@ -212,6 +215,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
     setQwenPreparation(false)
     transport.current = undefined
     seekWord.current = null
+    savedPlayback.current = false
     previewAudio.current?.pause()
     previewAudio.current = null
     cancelUtterance()
@@ -223,6 +227,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
     setPlayingVoice(undefined)
     setBoundary(null)
     setBuffered(0)
+    setRollingBuffer(undefined)
   }
 
   function setSleepTimer(value: number) {
@@ -410,14 +415,17 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
       || available.find(item => /^en\b/i.test(item.lang)) || available.find(item => item.default) || available[0]
   }
 
-  function play(point: Position, preview = false, prepareOnly = false) {
-    if (!preview && !prepareOnly && seekWord.current?.(point)) return
+  function play(point: Position, preview = false, prepareOnly = false, useSaved = false) {
+    if (!preview && !prepareOnly && !useSaved && seekWord.current?.(point)) return
+    const requestedArchive = useSaved || savedPlayback.current
     stop()
     config.current.report('')
     const qwen = engine === 'qwen'
     const archiveVoice = config.current.qwenVoice
-    const readingPrepared = Boolean(qwen && pdfId && !preview && !prepareOnly &&
+    const readingPrepared = Boolean(requestedArchive && qwen && pdfId && !preview && !prepareOnly &&
       archive?.voice === archiveVoice && archive.progress?.complete)
+    savedPlayback.current = readingPrepared
+    const rolling = Boolean(qwen && pdfId && !preview && !prepareOnly && !readingPrepared)
     if (preview && !qwen) { playPreview(); return }
     const session = generation.current
     const qwenSession = qwen ? new AbortController() : null
@@ -436,6 +444,11 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
     let current: SpeechClip
     let bufferQueue: Prediction[] = []
     const inFlight: (Prediction | undefined)[] = []
+    let rollingPosition = 0
+    let rollingEnd = ROLLING_START_SECONDS
+    let rollingCurrentSeconds = 0
+    let rollingHistory: { job: Prediction; start: number; end: number }[] = []
+    let rollingRetry: Position | undefined
     let highlighted: Position | undefined
     let completed = false
     let resumeStep = () => {}
@@ -476,6 +489,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
     const canPlay = (job: Prediction) => Boolean(job.result && (!automatic || job.words.length))
 
     function updateBuffer() {
+      if (rolling) return
       let next = nextClip(current.next)
       let ready = 0
       while (next) {
@@ -498,7 +512,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
         const nearby = passages[index].slice(Math.max(0, part.point.offset - 100), part.end + 180)
         return spokenText(part.text, nearby + ' ' + (passages[index + 1]?.slice(0, 120) || ''))
       })
-      const cacheKey = qwen && !preview ? JSON.stringify([chosenQwen, sentences, parts.map(part => [part.point, part.text])]) : ''
+      const cacheKey = qwen && !preview && !rolling ? JSON.stringify([chosenQwen, sentences, parts.map(part => [part.point, part.text])]) : ''
       const cached = cacheKey ? recentQwen.current.get(cacheKey) : undefined
       const job: Prediction = {
         clip, voice: qwen ? chosenQwen : naturalVoiceChoices[chosenNatural], words: cached?.words ?? [],
@@ -603,14 +617,74 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
         job.result = data
         if (inFlight[lane] === job) inFlight[lane] = undefined
         if (!stillHere() || !current) return
-        if (data || (!qwen && lane === 1)) prefetch()
+        if (data || rolling || (!qwen && lane === 1)) prefetch()
         else updateBuffer()
       })
       return job
     }
 
+    async function prepareSession() {
+      if (!qwenSession) { await prepareModel(session, !automatic); return }
+      if (qwenReady) return
+      const capabilities = await waitForQwen(qwenSession.signal, () => {
+        if (stillHere()) config.current.report('Qwen is loading on this Mac…')
+      })
+      qwenBatchAvailable = capabilities.batch
+      qwenStreaming = capabilities.stream
+      qwenNativeAlignment = capabilities.alignment
+      qwenReady = true
+    }
+
+    function publishRolling(priming: boolean, seconds: number) {
+      seconds = Math.floor(Math.max(0, seconds))
+      setRollingBuffer(previous => previous?.priming === priming && previous.seconds === seconds ? previous : { priming, seconds })
+    }
+
+    function refillRolling(seconds: number) {
+      const position = rollingPosition + seconds
+      const { end, discardThrough } = rollingWindow(position)
+      if (end > rollingEnd) {
+        rollingEnd = end
+        rollingHistory = rollingHistory.filter(item => item.end > discardThrough)
+      }
+      let readyUntil = rollingPosition + rollingCurrentSeconds
+      let next = nextClip(current.next)
+      let pending = false
+      // Keep only the sequential prefix, including renders still in flight.
+      // A changed chapter boundary can invalidate the remaining predictions.
+      bufferQueue.sort((a, b) => order(a.clip.point, b.clip.point))
+      let retained = 0
+      for (const item of bufferQueue) {
+        if (!next || !sameClip(next, item.clip)) break
+        retained++
+        pending ||= !item.result
+        if (!pending) readyUntil += item.result!.duration
+        next = nextClip(item.clip.next)
+      }
+      bufferQueue.length = retained
+      publishRolling(false, readyUntil - position)
+      scheduleNext()
+      if (!config.current.autoplay || readyUntil >= rollingEnd) return
+      const failed = bufferQueue.find(item => item.result === null)
+      if (failed) {
+        if (rollingRetry && !order(rollingRetry, failed.clip.point)) return
+        const lane = (qwenStreaming ? [0, 1, 2] as const : [0] as const).find(lane => !inFlight[lane])
+        if (lane !== undefined) {
+          rollingRetry = failed.clip.point
+          bufferQueue[bufferQueue.indexOf(failed)] = queue(failed.clip, false, lane)
+        }
+        return
+      }
+      for (const lane of qwenStreaming ? [0, 1, 2] as const : [0] as const) {
+        if (!next || inFlight[lane]) continue
+        bufferQueue.push(queue(next, false, lane))
+        next = nextClip(next.next)
+      }
+    }
+
     function prefetch() {
       if (!stillHere() || !current || preview || !natural || modelFailed || !(qwen ? qwenReady : warmReady.current)) return
+      if (rolling) { refillRolling(elapsed()); return }
       bufferQueue = bufferQueue.filter(job => order(job.clip.point, current.point) > 0 && job.result !== null &&
         (chapterStop.current === undefined || ('parts' in job.clip ? job.clip.parts.at(-1)!.point.index : job.clip.point.index) < chapterStop.current))
       // A chapter timer can change a previously planned batch boundary.
@@ -661,10 +735,17 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
       }
     }
 
-    function complete(clip: SpeechClip) {
+    function complete(clip: SpeechClip, job?: Prediction) {
       if (!stillHere()) return
       const next = nextClip(clip.next)
       if (!next) { finish(); return }
+      if (rolling && job) {
+        const end = rollingPosition + rollingCurrentSeconds
+        const { discardThrough } = rollingWindow(end)
+        rollingHistory.push({ job, start: rollingPosition, end })
+        rollingHistory = rollingHistory.filter(item => item.end > discardThrough)
+        rollingPosition = end
+      }
       if (config.current.autoplay) { advance(next); return }
       cancelScheduled()
       completed = true
@@ -733,7 +814,13 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
         let prior: TimedWord | undefined
         let priorSentence: Clip | undefined
         const parts = 'parts' in clip ? clip.parts : [clip]
-        audio.current = { buffer, voice, offset: startOffset, start: 0, speed: 1, ended: () => complete(clip), schedule: prefetch, progress: seconds => {
+        if (rolling) rollingCurrentSeconds = buffer.duration
+        let lastRollingSecond = -1
+        audio.current = { buffer, voice, offset: startOffset, start: 0, speed: 1, ended: () => complete(clip, job), schedule: prefetch, progress: seconds => {
+          if (rolling && Math.floor(seconds) !== lastRollingSecond) {
+            lastRollingSecond = Math.floor(seconds)
+            refillRolling(seconds)
+          }
           const word = wordAt(job.words, seconds, qwen ? .22 : .11)
           if (!word && qwen && seconds >= 0) {
             const upcomingIndex = job.words.findIndex(item => item.start > seconds)
@@ -767,16 +854,32 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
             })
           }
           const word = matchWord(job)
-          const ready = word ? null : bufferQueue.find(item => item.result && matchWord(item))
-          if (!word && !ready) return false
+          const past = rolling && !word ? rollingHistory.find(item => matchWord(item.job)) : undefined
+          const ready = word || past ? null : bufferQueue.find(item => item.result && matchWord(item))
+          if (!word && !ready && !past) return false
           paused = false
           if (transport.current) transport.current.paused = false
           if (word) {
             audio.current.offset = word.start
             resumeStep()
-          } else {
+          } else if (past) {
             stopSource()
-            advance(ready!.clip, matchWord(ready!)!.start)
+            bufferQueue.unshift(...rollingHistory.filter(item => item.start >= past.start).map(item => item.job), job)
+            rollingHistory = rollingHistory.filter(item => item.start < past.start)
+            rollingPosition = past.start
+            rollingEnd = rollingWindow(past.start).end
+            advance(past.job.clip, matchWord(past.job)!.start)
+          } else if (ready) {
+            stopSource()
+            if (rolling) {
+              rollingPosition += buffer.duration
+              for (const item of bufferQueue) {
+                if (item === ready) break
+                rollingPosition += item.result?.duration ?? 0
+              }
+              rollingHistory = []
+            }
+            advance(ready.clip, matchWord(ready)!.start)
           }
           return true
         }
@@ -810,30 +913,22 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
         prefetch()
       }
       if (job?.result) { useBuffer(job.result, job); return }
-      function prepare() { return qwenSession ? (qwenReady ? Promise.resolve() : waitForQwen(qwenSession.signal, () => {
-        if (stillHere()) config.current.report('Qwen is loading on this Mac…')
-      }).then(capabilities => {
-        qwenBatchAvailable = capabilities.batch
-        qwenStreaming = capabilities.stream
-        qwenNativeAlignment = capabilities.alignment
-        qwenReady = true
-      })) : prepareModel(session, !automatic) }
       void (async () => {
-        await prepare()
+        await prepareSession()
         if (!stillHere()) return
         let active = job ?? queue(clip, !automatic)
-        prefetch()
+        if (!rolling) prefetch()
         let buffer = await active.promise
         if (!buffer && stillHere()) {
           config.current.report('Retrying this narration clip…')
-          await prepare()
+          await prepareSession()
           if (!stillHere()) return
           active = queue(clip, !automatic)
           buffer = await active.promise
         }
         if (!stillHere()) return
         if (!buffer) throw new Error(active.error || 'Audio could not be rendered.')
-        if (qwen && clip === first && !preview && config.current.autoplay) {
+        if (qwen && !rolling && clip === first && !preview && config.current.autoplay) {
           // Short sentences can finish before one refill is enough to
           // sustain playback. Prime up to two contiguous clips within a
           // single deadline, so the wait cannot grow with the book.
@@ -890,6 +985,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
       if (!stillHere()) return
       current = clip
       audio.current = null
+      rollingCurrentSeconds = 0
       seekWord.current = null
       setClock({ elapsed: 0, duration: 0 })
       setBoundary(null)
@@ -944,7 +1040,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
               await savePreparedClip(id, archiveVoice, { clip: job.clip as NarrationBatch, rate, pcm, words: job.words }, progress)
               if (!stillHere()) return
               setArchive({ voice: archiveVoice, progress })
-              config.current.report(progress.complete ? 'Full PDF audio is ready. Press Listen to play the saved audio.'
+              config.current.report(progress.complete ? 'Full PDF audio is ready. Choose Play saved audio to listen.'
                 : `Preparing PDF narration · ${Math.floor(100 * progress.next.index / passages.length)}%`)
             }
           }
@@ -970,7 +1066,54 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
         resumeStep()
       },
     }
-    if (readingPrepared && pdfId) {
+    if (rolling) {
+      const opening = first
+      function prime() {
+        setState('loading')
+        publishRolling(true, 0)
+        resumeStep = () => setState('loading')
+        void (async () => {
+          await prepareSession()
+          let next: SpeechClip | undefined = opening
+          let ready = 0
+          const jobs: Prediction[] = []
+          while (next && stillHere() && ready < ROLLING_START_SECONDS) {
+            const run: Prediction[] = []
+            for (const lane of qwenStreaming ? [0, 1, 2] as const : [0] as const) {
+              if (!next) break
+              run.push(queue(next, false, lane))
+              next = nextClip(next.next)
+            }
+            for (let job of run) {
+              let buffer = await job.promise
+              if (!stillHere()) return
+              if (!buffer) {
+                job = queue(job.clip, false)
+                buffer = await job.promise
+              }
+              if (!stillHere()) return
+              if (!buffer) throw new Error(job.error || 'Audio could not be rendered.')
+              ready += buffer.duration
+              jobs.push(job)
+              publishRolling(true, ready)
+            }
+          }
+          if (!stillHere()) return
+          await jobs[0]?.firstAlignment
+          if (!stillHere()) return
+          bufferQueue = jobs
+          advance(opening)
+        })().catch(error => {
+          if (!stillHere()) return
+          paused = true
+          if (transport.current) transport.current.paused = true
+          resumeStep = prime
+          setState('paused')
+          config.current.report(`${error instanceof Error ? error.message : 'Narration could not start.'} Press Resume to retry.`)
+        })
+      }
+      prime()
+    } else if (readingPrepared && pdfId) {
       qwenReady = true
       setState('loading')
       void findPreparedClip(pdfId, archiveVoice, first.point).then(saved => {
@@ -1016,6 +1159,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
   return { supported, voices, voiceKey, setVoiceKey, naturalVoice, setNaturalVoice, engine, setEngine, autoplay, setAutoplay,
     rate, setRate, state, speaker, playingVoice, boundary, toggle, stop, play, minutes, setSleepTimer, clock, seek, buffered,
     preparation, prepareKokoro, qwenVoice, setQwenVoice, qwenPreparation, prepareQwen,
-    preparingBook, archive: archive?.voice === qwenVoice ? archive.progress : undefined,
+    preparingBook, rollingBuffer, archive: archive?.voice === qwenVoice ? archive.progress : undefined,
+    playSaved: (point: Position) => play(point, false, false, true),
     prepareFullBook: () => play({ index: 0, offset: 0 }, false, true) }
 }
