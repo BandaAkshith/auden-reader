@@ -3,8 +3,8 @@ import { batchUtterances, delivery, deliveryFor, FIRST_BATCH_SIZE, makeClip, nar
 import { profileKey } from './accounts'
 import { usePreference } from './readerPreferences'
 import { naturalSpeaker, naturalVoiceChoices, type NaturalVoice, type NaturalVoiceChoice } from './voiceCatalog'
-import { createQwenRenderQueue, DEFAULT_QWEN_VOICE, onQwenCompanion, permitsDeviceSpeech, QWEN_BATCH_SENTENCES, QWEN_BUFFER_SECONDS, QWEN_DIRECTION, QWEN_OPENING_CHARACTERS, QWEN_READY_CLIPS, QWEN_UTTERANCE_CHARACTERS, qwenVoices, voiceEngines, waitForQwen, type QwenVoice } from './qwen'
-import { levelQwenSpeech, matchQwenPace, stretchSpeech } from './narrationAudio'
+import { createQwenRenderQueue, DEFAULT_QWEN_VOICE, onQwenCompanion, permitsDeviceSpeech, QWEN_BUFFER_SECONDS, QWEN_DIRECTION, QWEN_READY_CLIPS, QWEN_UTTERANCE_CHARACTERS, qwenVoices, voiceEngines, waitForQwen, type QwenVoice } from './qwen'
+import { levelQwenSpeech, matchQwenPace, paceAlignedQwenSentences, stretchSpeech } from './narrationAudio'
 import { createWordAligner, utteranceWords } from './wordAlignment'
 import { wordAt, wordRanges, type TimedWord } from './wordTiming'
 
@@ -56,7 +56,8 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
   const [voiceKey, setVoiceKey] = usePreference<string>('voice', '')
   const [naturalVoice, setNaturalVoice] = usePreference<NaturalVoiceChoice>('natural-voice', 'am_michael', Object.keys(naturalVoiceChoices) as NaturalVoiceChoice[])
   const [qwenVoice, setQwenVoice] = usePreference<QwenVoice>('qwen-voice', DEFAULT_QWEN_VOICE, qwenVoices)
-  const [rate, setRate] = usePreference<number>('rate', 1, [0.75, 0.8, 1, 1.15, 1.2, 1.3, 1.5, 1.75, 2])
+  const [preferredRate, setRate] = usePreference<number>('rate', 1, [0.75, 0.8, 1, 1.15, 1.2, 1.3, 1.5, 1.75, 2])
+  const rate = engine === 'qwen' ? 1 : preferredRate
   const [state, setState] = useState<State>('idle')
   const [speaker, setSpeaker] = useState<'device' | 'natural' | null>(null)
   const [playingVoice, setPlayingVoice] = useState<string>()
@@ -421,7 +422,6 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
     const inFlight: (Prediction | undefined)[] = []
     let highlighted: Position | undefined
     let completed = false
-    let qwenOpeningNext: Position | undefined
     let resumeStep = () => {}
     let pauseStep = () => {}
     let rateStep: (() => void) | undefined
@@ -440,13 +440,12 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
       }
     }
 
-    function nextClip(origin: Position, maximumSentences?: number, characterLimit?: number) {
+    function nextClip(origin: Position, maximumSentences?: number) {
       if (preview) return origin.index === 0 ? { point: origin, end: sample.length, next: { index: 1, offset: 0 }, text: sample } : undefined
       const next = nextReadable(passages, origin, config.current.shouldSkip)
       if (chapterStop.current !== undefined && next.index >= chapterStop.current) return
-      const qwenLimit = qwenOpeningNext && order(next, qwenOpeningNext) === 0 ? QWEN_OPENING_CHARACTERS : QWEN_UTTERANCE_CHARACTERS
       return natural ? narrationBatch(passages, next, config.current.shouldSkip, chapterStop.current,
-        maximumSentences ?? (qwen ? QWEN_BATCH_SENTENCES : undefined), characterLimit ?? (qwen ? qwenLimit : undefined)) : makeClip(passages, next)
+        maximumSentences ?? (qwen ? 4 : undefined), qwen ? QWEN_UTTERANCE_CHARACTERS : undefined) : makeClip(passages, next)
     }
 
     function finish() {
@@ -496,8 +495,11 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
           const alignments: Promise<void>[] = []
           let sampleRate = 0
           let elapsedAudio = 0
-          function add(samples: Float32Array, ranges: Parameters<typeof utteranceWords>[2]) {
-            if (!preview && stillHere()) {
+          function add(samples: Float32Array, ranges: Parameters<typeof utteranceWords>[2], pacedWords?: TimedWord[]) {
+            if (pacedWords) {
+              job.words.push(...pacedWords.map(word => ({ ...word, start: word.start + elapsedAudio, end: word.end + elapsedAudio })))
+            }
+            if (!pacedWords && !preview && stillHere()) {
               aligner.current ??= createWordAligner()
               alignments.push(aligner.current.align(samples, sampleRate, utteranceWords(original, sentences, ranges), elapsedAudio, qwenNativeAlignment).then(words => {
                 if (!stillHere() || !words.length) return
@@ -516,8 +518,18 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
             for (const [index, item] of utterances.entries()) {
               sampleRate = decoded[index].sampleRate
               const trimmed = trimAudioPadding(decoded[index].getChannelData(0), sampleRate)
-              const samples = matchQwenPace(trimmed, sampleRate, item.text)
-              add(samples, item.ranges)
+              let paced: ReturnType<typeof paceAlignedQwenSentences>
+              if (!preview && qwenNativeAlignment && item.ranges.length > 1 && aligner.current) {
+                let limit: number
+                const alignment = aligner.current.align(trimmed, sampleRate, utteranceWords(original, sentences, item.ranges), 0, true)
+                const words = await Promise.race([alignment, new Promise<TimedWord[]>(resolve => { limit = window.setTimeout(() => resolve([]), 2200) })])
+                window.clearTimeout(limit)
+                if (!stillHere()) return null
+                paced = paceAlignedQwenSentences(trimmed, sampleRate,
+                  item.ranges.map(({ part, from, to }) => ({ part, text: sentences[part].slice(from, to) })), words)
+              }
+              const samples = paced?.audio ?? matchQwenPace(trimmed, sampleRate, item.text)
+              add(samples, item.ranges, paced?.words)
               levelQwenSpeech(samples, sampleRate)
             }
           } else {
@@ -778,16 +790,23 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
         }
         if (!stillHere()) return
         if (!buffer) throw new Error(active.error || 'Audio could not be rendered.')
-        if (qwen && clip === first && !preview && config.current.autoplay && buffer.duration / config.current.rate < 5) {
-          const next = nextClip(clip.next)
-          const upcoming = next && bufferQueue.find(item => sameClip(item.clip, next))
-          if (upcoming && upcoming.result === undefined) {
-            // A tapped word can leave only a second or two in the sentence.
-            // Give the already-running refill a brief head start in that case.
-            let limit: number
-            await Promise.race([upcoming.promise, new Promise<void>(resolve => { limit = window.setTimeout(resolve, 4500) })])
-            window.clearTimeout(limit)
+        if (qwen && clip === first && !preview && config.current.autoplay) {
+          // Short sentences can finish before one refill is enough to
+          // sustain playback. Prime up to two contiguous clips within a
+          // single deadline, so the wait cannot grow with the book.
+          let limit: number
+          const deadline = new Promise<null>(resolve => { limit = window.setTimeout(() => resolve(null), 8000) })
+          let next = nextClip(clip.next)
+          let runway = buffer.duration
+          for (let count = 0; count < 2 && next && runway < 8 && stillHere() && config.current.autoplay; count++) {
+            const upcoming = bufferQueue.find(item => next && sameClip(item.clip, next))
+            if (!upcoming) break
+            const buffer = upcoming.result ?? await Promise.race([upcoming.promise, deadline])
+            if (!buffer) break
+            runway += buffer.duration
+            next = nextClip(upcoming.clip.next)
           }
+          window.clearTimeout(limit)
         }
         if (clip === first && qwenNativeAlignment && active.firstAlignment && !active.words.length) {
           let limit: number
@@ -840,10 +859,9 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
       speak(clip, 0, automatic && !modelFailed)
     }
 
-    const first = nextClip(preview ? { index: 0, offset: 0 } : point, qwen ? 3 : natural && !automatic ? 1 : FIRST_BATCH_SIZE,
-      qwen ? QWEN_OPENING_CHARACTERS : undefined)
+    const openingSentences = natural && !automatic ? 1 : FIRST_BATCH_SIZE
+    const first = nextClip(preview ? { index: 0, offset: 0 } : point, qwen ? undefined : openingSentences)
     if (!first) { finish(); return }
-    if (qwen) qwenOpeningNext = first.next
     transport.current = {
       paused: false,
       changeDeviceRate: () => { rateStep?.() },

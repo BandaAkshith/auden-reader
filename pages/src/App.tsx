@@ -8,6 +8,7 @@ import { bookStructure, paginate, splitSentences, type PageFragment } from './re
 import { naturalVoiceChoices, type NaturalVoiceChoice } from './voiceCatalog'
 import { TARGET_READY_BUFFER_BATCHES } from './playbackClips'
 import { wordStartAt } from './wordTiming'
+import { QWEN_NARRATION_WORDS_PER_MINUTE } from './narrationAudio'
 import { usePreference } from './readerPreferences'
 import { AccountPage } from './AccountPage'
 import { PreferencesPage, layouts, papers, typefaces, readingRates } from './PreferencesPage'
@@ -781,7 +782,8 @@ function Reader({ book, passages, dark, toggleTheme, save, onBack }: {
           : narration.engine !== 'device' && <button className="secondary compact" disabled={!narration.supported || narration.preparation !== 'idle' || narration.state !== 'idle'}
             onClick={() => void narration.prepareKokoro()}>{narration.preparation === 'ready' ? 'Kokoro ready' : narration.preparation === 'preparing' ? 'Preparing Kokoro…' : 'Prepare Kokoro'}</button>}
           <button className="secondary compact" disabled={!narration.supported || narration.state === 'loading'} onClick={() => narration.play(position, true)}>Preview voice</button>
-          <label>Speed <select value={narration.rate} onChange={event => narration.setRate(Number(event.target.value))}>{readingRates.map(value => <option key={value} value={value}>{value}×</option>)}</select></label>
+          {narration.engine === 'qwen' ? <p>Narration pace · {QWEN_NARRATION_WORDS_PER_MINUTE} words/min</p>
+            : <label>Speed <select value={narration.rate} onChange={event => narration.setRate(Number(event.target.value))}>{readingRates.map(value => <option key={value} value={value}>{value}×</option>)}</select></label>}
           <label><Timer size={15} /> Sleep timer <select value={narration.minutes} onChange={event => narration.setSleepTimer(Number(event.target.value))}><option value={0}>Off</option><option value={-1}>End of chapter</option><option value={15}>15 min</option><option value={30}>30 min</option><option value={60}>60 min</option></select></label>
           <label><input type="checkbox" checked={follow} onChange={event => setFollow(event.target.checked)} /> Follow narration</label>
           {nextChapter !== undefined && <button className="secondary compact" onClick={() => narration.play({ index: nextChapter, offset: 0 })}><SkipForward size={15} /> Listen from next chapter</button>}

@@ -1,6 +1,7 @@
 import { ArrowLeft, BookOpen, Headphones, UserRound } from 'lucide-react'
 import { profile } from './accounts'
 import { usePreference } from './readerPreferences'
+import { QWEN_NARRATION_WORDS_PER_MINUTE } from './narrationAudio'
 import { naturalVoiceChoices, type NaturalVoiceChoice } from './voiceCatalog'
 import { ProfileAppearance, type Constellation } from './ProfileAppearance'
 import { DEFAULT_QWEN_VOICE, onQwenCompanion, qwenVoices, voiceEngineLabels, voiceEngines, type QwenVoice } from './qwen'
@@ -53,7 +54,8 @@ export function PreferencesPage({ dark, setDark, logout, constellation, setConst
         <label>Voice engine <select value={engine} onChange={event => setEngine(event.target.value as typeof engine)}>{voiceEngines.map(value => <option key={value} value={value}>{voiceEngineLabels[value]}</option>)}</select></label>
         {engine === 'qwen' ? <label>Qwen voice <select value={qwenVoice} onChange={event => setQwenVoice(event.target.value as QwenVoice)}>{qwenVoices.map(value => <option key={value}>{value}</option>)}</select></label>
           : engine !== 'device' && <label>Kokoro voice <select value={voice} onChange={event => setVoice(event.target.value as NaturalVoiceChoice)}>{Object.entries(naturalVoiceChoices).map(([key, label]) => <option value={key} key={key}>{label}</option>)}</select></label>}
-        <label>Speaking speed <select value={rate} onChange={event => setRate(Number(event.target.value))}>{readingRates.map(speed => <option key={speed} value={speed}>{speed}×</option>)}</select></label>
+        {engine === 'qwen' ? <p>Narration pace · {QWEN_NARRATION_WORDS_PER_MINUTE} words/min</p>
+          : <label>Speaking speed <select value={rate} onChange={event => setRate(Number(event.target.value))}>{readingRates.map(speed => <option key={speed} value={speed}>{speed}×</option>)}</select></label>}
         <label className="settings-check"><input type="checkbox" checked={autoplay} onChange={event => setAutoplay(event.target.checked)} /> Autoplay</label>
         <label className="settings-check"><input type="checkbox" checked={follow} onChange={event => setFollow(event.target.checked)} /> Follow narration</label>
       </div>

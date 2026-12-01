@@ -77,8 +77,7 @@ def alignment_logits(session, body):
 
 def voice_instruction(voice, speed):
     speaker = VOICE_PROFILES[voice]
-    instruction = ('Read clearly at a flowing conversational pace of around 160 words per minute. '
-                   'Use neutral delivery and brief natural pauses at punctuation.')
+    instruction = 'Read clearly at a flowing conversational pace with brief pauses and neutral delivery.'
     if voice == 'Deep Voice':
         instruction += ' Use a warm, understated speaking voice with clear, neutral English pronunciation.'
     if speed < 0.95:
@@ -133,9 +132,13 @@ def model_pieces(model, texts, voices, instructions, temperature, limit, check_c
             yield 0, result.audio, result.token_count
 
 
-def render_piece(model, text, speaker, instruction, check_cancelled, depth=0):
+def render_piece(model, text, speaker, instruction, check_cancelled, depth=0, after_batch=False):
     token_limit = token_budget(text)
-    for temperature in (NARRATION_TEMPERATURE, 0.4):
+    midpoint = len(text) / 2
+    breaks = [gap.start() for gap in re.finditer(r'\s+', text) if midpoint / 2 < gap.start() < midpoint * 1.5]
+    can_split = depth < 2 and len(text) >= 60 and bool(breaks)
+    temperatures = (() if after_batch else (NARRATION_TEMPERATURE,)) if can_split else (NARRATION_TEMPERATURE, 0.4)
+    for temperature in temperatures:
         check_cancelled()
         pcm = bytearray()
         tokens = 0
@@ -144,13 +147,10 @@ def render_piece(model, text, speaker, instruction, check_cancelled, depth=0):
             pcm.extend(pcm_bytes(audio))
         if pcm and 0 < tokens < token_limit:
             return pcm
-    if depth < 2:
-        midpoint = len(text) / 2
-        breaks = [gap.start() for gap in re.finditer(r'\s+', text) if midpoint / 2 < gap.start() < midpoint * 1.5]
-        if breaks:
-            split = min(breaks, key=lambda index: abs(index - midpoint))
-            return (render_piece(model, text[:split], speaker, instruction, check_cancelled, depth + 1)
-                    + render_piece(model, text[split:].lstrip(), speaker, instruction, check_cancelled, depth + 1))
+    if can_split:
+        split = min(breaks, key=lambda index: abs(index - midpoint))
+        return (render_piece(model, text[:split], speaker, instruction, check_cancelled, depth + 1)
+                + render_piece(model, text[split:].lstrip(), speaker, instruction, check_cancelled, depth + 1))
     raise RuntimeError('Qwen did not complete this narration clip within its length budget.')
 
 
@@ -191,6 +191,7 @@ def narrate_batch(model, items, voice, speed, check_cancelled=lambda: None, on_r
         check_cancelled()
         group = uncached[start:start + 3]
         results = set()
+        capped = set()
         def cache_and_deliver(key, pcm):
             audio = rendered_audio[key] = wave_bytes(pcm, model.sample_rate)
             if len(rendered_audio) > MAX_CACHED_UTTERANCES:
@@ -211,13 +212,15 @@ def narrate_batch(model, items, voice, speed, check_cancelled=lambda: None, on_r
                         if key not in results:
                             cache_and_deliver(key, pcm_bytes(audio))
                             results.add(key)
+                    elif count >= limit:
+                        capped.add(group[index])
             except CancelledError:
                 raise
             except Exception as error:
                 print(f'Qwen batched inference fell back to individual clips ({type(error).__name__}).', flush=True)
         for key in group:
             if key not in results:
-                cache_and_deliver(key, render_piece(model, key[-1], *missing[key], check_cancelled))
+                cache_and_deliver(key, render_piece(model, key[-1], *missing[key], check_cancelled, after_batch=key in capped))
     return [ready[key] for key in keys]
 
 

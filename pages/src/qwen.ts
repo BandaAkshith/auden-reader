@@ -5,10 +5,8 @@ export const voiceEngineLabels = { auto: 'Automatic', natural: 'Kokoro', qwen: '
 export const permitsDeviceSpeech = (engine: typeof voiceEngines[number]) => engine === 'auto' || engine === 'device'
 export const qwenVoices = VOICE_PROFILES
 export const DEFAULT_QWEN_VOICE = qwenVoices[0]
-export const QWEN_BATCH_SENTENCES = 10
 export const QWEN_UTTERANCE_CHARACTERS = 220
-export const QWEN_OPENING_CHARACTERS = 108
-export const QWEN_READY_CLIPS = 6
+export const QWEN_READY_CLIPS = 10
 export const QWEN_BUFFER_SECONDS = 52
 export type QwenVoice = typeof qwenVoices[number]
 

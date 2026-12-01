@@ -17,7 +17,7 @@ try {
 
   const { paginate, bookStructure } = await import(pathToFileURL(join(temporary, 'readingLayout.mjs')))
   const { makeClip, nextReadable, narrationBatch, batchUtterances, positionInClip, spokenText, deliveryFor, trimAudioPadding, FIRST_BATCH_SIZE, SUBSEQUENT_BATCH_SIZE, TARGET_READY_BUFFER_BATCHES } = await import(pathToFileURL(join(temporary, 'playbackClips.mjs')))
-  const { createQwenRenderQueue, DEFAULT_QWEN_VOICE, permitsDeviceSpeech, QWEN_BATCH_SENTENCES, QWEN_OPENING_CHARACTERS, QWEN_UTTERANCE_CHARACTERS, QWEN_DIRECTION, qwenVoices, voiceEngines } = await import(pathToFileURL(join(temporary, 'qwen.mjs')))
+  const { createQwenRenderQueue, DEFAULT_QWEN_VOICE, permitsDeviceSpeech, QWEN_UTTERANCE_CHARACTERS, QWEN_DIRECTION, qwenVoices, voiceEngines } = await import(pathToFileURL(join(temporary, 'qwen.mjs')))
   assert.deepEqual(voiceEngines.filter(permitsDeviceSpeech), ['auto', 'device'])
   const passages = ['Chapter 1: Arrival', 'Part I: The Harbor', 'A long line with words in it. '.repeat(90),
     'Chapter 2: Departure', 'Part II: The Coast', 'Then the ship left. '.repeat(80), 'Afterword', 'Appendix']
@@ -67,7 +67,6 @@ try {
   assert.deepEqual(VOICE_PROFILES, ['Deep Voice', 'Bass Voice', 'Manly Voice'])
   assert.deepEqual(qwenVoices, VOICE_PROFILES)
   assert.equal(DEFAULT_QWEN_VOICE, 'Deep Voice')
-  assert.equal(QWEN_BATCH_SENTENCES, 10)
   assert.equal(new Set(VOICE_PROFILES.map(naturalSpeaker)).size, ADDITIONAL_MALE_VOICES)
   const longSentence = 'This unusually long sentence adds several words to its clauses, '.repeat(9).trimEnd() + ' and then ends.'
   const book = [
@@ -94,18 +93,18 @@ try {
     assert(tailSizes.length <= 5)
   }
   assert.deepEqual(tailSizes, [8, 8, 8, 8, 1])
-  const qwenOpening = narrationBatch(book, { index: 0, offset: 0 }, skipTitle, undefined, QWEN_BATCH_SENTENCES)
-  const qwenRefill = narrationBatch(book, qwenOpening.next, skipTitle, undefined, QWEN_BATCH_SENTENCES)
-  assert.equal(qwenOpening.sentences, 10)
-  assert.equal(qwenRefill.sentences, 10)
+  const qwenOpening = narrationBatch(book, { index: 0, offset: 0 }, skipTitle, undefined, 1)
+  const qwenRefill = narrationBatch(book, qwenOpening.next, skipTitle, undefined, 1)
+  assert.equal(qwenOpening.sentences, 1)
+  assert.equal(qwenRefill.sentences, 1)
   assert.deepEqual(qwenOpening.next, qwenRefill.point)
-  const longOpening = narrationBatch([longSentence], { index: 0, offset: 0 }, () => false, undefined, 1, QWEN_OPENING_CHARACTERS)
+  const longOpening = narrationBatch([longSentence], { index: 0, offset: 0 }, () => false, undefined, 1, QWEN_UTTERANCE_CHARACTERS)
   assert.equal(longOpening.next.index, 0)
-  assert(longOpening.text.length <= QWEN_OPENING_CHARACTERS && /\s$/.test(longOpening.text))
+  assert(longOpening.text.length <= QWEN_UTTERANCE_CHARACTERS && /\s$/.test(longOpening.text))
   let rebuiltOpening = longOpening.text
   let after = longOpening.next
   while (after.index === 0) {
-    const clip = narrationBatch([longSentence], after, () => false, undefined, QWEN_BATCH_SENTENCES, QWEN_UTTERANCE_CHARACTERS)
+    const clip = narrationBatch([longSentence], after, () => false, undefined, 1, QWEN_UTTERANCE_CHARACTERS)
     assert(clip.text.length <= QWEN_UTTERANCE_CHARACTERS && clip.end > after.offset)
     rebuiltOpening += clip.text
     after = clip.next
@@ -150,13 +149,25 @@ try {
   signal.fill(.5, 350, 450)
   assert.equal(trimAudioPadding(signal, 1000).length, 235)
   assert.equal(trimAudioPadding(new Float32Array(100), 1000).length, 100)
-  const { stretchSpeech, levelQwenSpeech, matchQwenPace, QWEN_SPEECH_LEVEL_DBFS } = await import(pathToFileURL(join(temporary, 'narrationAudio.mjs')))
+  const { stretchSpeech, levelQwenSpeech, matchQwenPace, paceAlignedQwenSentences, QWEN_SPEECH_LEVEL_DBFS } = await import(pathToFileURL(join(temporary, 'narrationAudio.mjs')))
   const sampleRate = 24_000
   const pitch = 145
   const tone = Float32Array.from({ length: sampleRate }, (_, i) => .1 * Math.sin(i * 2 * Math.PI * pitch / sampleRate))
   const slowClip = Float32Array.from({ length: sampleRate * 6 }, (_, i) => tone[i % tone.length])
   const matched = matchQwenPace(slowClip, sampleRate, 'The station was quiet as Mara walked through the door.')
-  assert.equal(matched.length / sampleRate, 3.75)
+  assert.equal(matched.length, Math.round(slowClip.length / 1.12))
+  const withLongPause = new Float32Array(sampleRate * 5)
+  withLongPause.set(tone)
+  withLongPause.set(tone, sampleRate * 4)
+  const shortened = matchQwenPace(withLongPause, sampleRate, 'The station was quiet as Mara walked through the door.')
+  assert.equal(shortened.length / sampleRate, 3.75)
+  const pair = new Float32Array(sampleRate * 3.85).fill(.05)
+  const pairSentences = [{ part: 0, text: 'The rain began to fall.' }, { part: 1, text: 'The road was still empty.' }]
+  const pairWords = [{ part: 0, from: 18, to: 22, start: 1.8, end: 2.0 },
+    { part: 1, from: 0, to: 3, start: 2.1, end: 2.3 }]
+  const pacedPair = paceAlignedQwenSentences(pair, sampleRate, pairSentences, pairWords)
+  assert.equal(pacedPair.audio.length / sampleRate, 3.75)
+  assert(pacedPair.words[0].end < 1.875 && pacedPair.words[1].start > 1.875)
   assert.equal(matchQwenPace(tone, sampleRate, '...'), tone)
   assert.equal(stretchSpeech(tone, sampleRate, 1), tone)
   for (const speed of [.75, 1.15, 1.5, 2]) {
