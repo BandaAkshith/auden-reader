@@ -6,7 +6,6 @@ import { sample } from './sample'
 import { useNarration, type Position } from './useNarration'
 import { bookStructure, paginate, splitSentences, type PageFragment } from './readingLayout'
 import { naturalVoiceChoices, type NaturalVoiceChoice } from './voiceCatalog'
-import { NARRATION_BATCH_SECONDS } from './playbackClips'
 import { wordStartAt } from './wordTiming'
 import { narrationRates } from './narrationAudio'
 import { usePreference } from './readerPreferences'
@@ -845,7 +844,7 @@ function Reader({ book, passages, dark, toggleTheme, save, onBack }: {
         </div>
       </>}
       {narration.buffered && <div className="reader-message"><Check size={14}/> {narration.buffered.phase
-        ? `${narration.buffered.phase === 'opening' ? 'Preparing first batch' : 'Refilling playback'} · ${Math.min(narration.buffered.seconds, NARRATION_BATCH_SECONDS)} / ${NARRATION_BATCH_SECONDS} seconds ready`
+        ? `${narration.buffered.phase === 'opening' ? 'Preparing first batch' : 'Refilling playback'} · ${Math.min(narration.buffered.seconds, narration.buffered.target)} / ${narration.buffered.target} seconds ready`
         : `${clipSeconds(narration.buffered.seconds)} of audio ready ahead`}</div>}
       {narration.playingVoice && narration.playingVoice !== naturalVoiceChoices[narration.naturalVoice] &&
         <div className="reader-message">Playing {narration.playingVoice}. The selected voice starts with newly generated batches.</div>}

@@ -39,7 +39,7 @@ Auden offers a guest library plus optional browser-local accounts. Use **Log in*
 
 Open **Preferences → Profile** to choose one of the twelve zodiac signs or Ophiuchus. One selection sets the built-in avatar and matching constellation banner for the browser profile.
 
-Tap a word to start there. Kokoro prepares about 20 seconds of audio before starting autoplay, or the remaining text if it ends sooner. It generates more 20-second batches while you listen and schedules decoded clips on the audio clock. If synthesis falls behind, the player refills and resumes at the next clip automatically. An English Wav2Vec2 model aligns words in the background. The alignment model is approximately 95 MB.
+Tap a word to start there. Kokoro prepares about 35 seconds of audio before starting autoplay, or the remaining text if it ends sooner. It keeps generating ahead while you listen and schedules decoded clips on the audio clock. If synthesis falls behind, Auden builds a larger reserve and resumes automatically at the next clip. An English Wav2Vec2 model aligns words in the background. The alignment model is approximately 95 MB.
 
 Choose **Deep Voice**, **Bass Voice**, or **Manly Voice** in Audio settings. A voice change leaves the currently playing and buffered audio intact and applies to newly generated batches. **Prepare Kokoro** loads its model before playback.
 

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { batchUtterances, NARRATION_BATCH_SECONDS, narrationBatch, nextReadable, spokenText, TARGET_READY_BUFFER_BATCHES, trimAudioPadding, type NarrationBatch, type Position } from './playbackClips'
+import { batchUtterances, narrationBatch, narrationBufferTarget, nextReadable, spokenText, trimAudioPadding, type NarrationBatch, type Position } from './playbackClips'
 import { useNarrationRate, usePreference } from './readerPreferences'
 import { naturalSpeaker, naturalVoiceChoices, type NaturalVoice, type NaturalVoiceChoice } from './voiceCatalog'
 import { stretchSpeech } from './narrationAudio'
@@ -11,7 +11,7 @@ type State = 'idle' | 'loading' | 'buffering' | 'playing' | 'paused'
 type Lane = 0 | 1
 type Pending = { lane: Lane; resolve: (data?: AudioData) => void; reject: (error: Error) => void; progress: (status: string) => void; timeout: number }
 type SpeechClip = NarrationBatch
-type Prediction = { clip: SpeechClip; voice: string; words: TimedWord[]; promise: Promise<AudioBuffer | null>; result?: AudioBuffer | null; error?: string }
+type Prediction = { clip: SpeechClip; voice: string; words: TimedWord[]; promise: Promise<AudioBuffer | null>; result?: AudioBuffer | null; error?: string; retried?: boolean }
 type PlayingAudio = { buffer: AudioBuffer; voice: string; offset: number; start: number; speed: number; ended: () => void; progress: (seconds: number) => void; schedule: () => void }
 type ScheduledAudio = { job: Prediction; node: AudioBufferSourceNode; time: number; rate: number }
 
@@ -46,7 +46,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
   const [playingVoice, setPlayingVoice] = useState<string>()
   const [boundary, setBoundary] = useState<{ index: number; start: number; end: number } | null>(null)
   const [minutes, setMinutes] = useState(0)
-  const [buffered, setBuffered] = useState<{ seconds: number; phase?: 'opening' | 'refilling' }>()
+  const [buffered, setBuffered] = useState<{ seconds: number; target: number; phase?: 'opening' | 'refilling' }>()
   const [preparation, setPreparation] = useState<'idle' | 'preparing' | 'ready'>('idle')
   const [clock, setClock] = useState({ elapsed: 0, duration: 0 })
   const config = useRef({ autoplay, rate, naturalVoice, onPosition, report, shouldSkip })
@@ -347,6 +347,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
     let pauseStep = () => {}
     let paused = false
     let filling: 'opening' | 'refilling' | undefined = 'opening'
+    let underruns = 0
 
     context.current ??= new AudioContext()
     void context.current.resume().catch(() => undefined)
@@ -367,7 +368,9 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
     function publishBuffer(duration: number) {
       const seconds = Math.floor(duration / config.current.rate)
       const phase = filling
-      setBuffered(previous => previous?.seconds === seconds && previous.phase === phase ? previous : { seconds, phase })
+      const target = narrationBufferTarget(underruns).start
+      setBuffered(previous => previous?.seconds === seconds && previous.phase === phase && previous.target === target
+        ? previous : { seconds, phase, target })
     }
 
     function queue(clip: SpeechClip, visible: boolean, lane: Lane = 0): Prediction {
@@ -444,15 +447,26 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
       bufferQueue.length = retained
       if (!filling) publishBuffer(ready)
       scheduleNext()
-      if (!config.current.autoplay || rendered >= NARRATION_BATCH_SECONDS * TARGET_READY_BUFFER_BATCHES * config.current.rate
-        || bufferQueue.some(item => item.result === null)) return
-      if (candidate && !filling && !workers.current[1] && !parallelFailed.current && canRenderInParallel()) {
+      if (!config.current.autoplay) return
+      const failed = bufferQueue.find(item => item.result === null)
+      const lanes = secondaryReady.current ? [0, 1] as const : [0] as const
+      if (failed) {
+        const lane = lanes.find(lane => !inFlight[lane])
+        if (lane !== undefined && !failed.retried) {
+          const retry = queue(failed.clip, false, lane)
+          retry.retried = true
+          bufferQueue[bufferQueue.indexOf(failed)] = retry
+        }
+        return
+      }
+      if (rendered >= narrationBufferTarget(underruns).ahead * config.current.rate) return
+      if (candidate && !workers.current[1] && !parallelFailed.current && canRenderInParallel()) {
         // Keep the next needed clip on the warm worker while the spare loads.
         void request('prepare', session, naturalSpeaker(config.current.naturalVoice), false, undefined, undefined, 1)
           .then(() => { secondaryReady.current = true; prefetch() })
           .catch(() => { parallelFailed.current = true })
       }
-      for (const lane of secondaryReady.current ? [0, 1] as const : [0] as const) {
+      for (const lane of lanes) {
         if (inFlight[lane] || !candidate) continue
         bufferQueue.push(queue(candidate, false, lane))
         candidate = nextClip(candidate.next)
@@ -506,6 +520,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
       const prepared = queued && queued.job === job && ctx.currentTime < queued.time + queued.node.buffer!.duration ? queued : undefined
       if (!prepared) setState(paused ? 'paused' : clip === first ? 'loading' : 'buffering')
       if (!job?.result && !filling && config.current.autoplay) {
+        underruns++
         filling = 'refilling'
         publishBuffer(0)
       }
@@ -587,7 +602,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
           let duration = buffer.duration
           let next = nextClip(clip.next)
           publishBuffer(duration)
-          while (next && config.current.autoplay && duration / config.current.rate < NARRATION_BATCH_SECONDS) {
+          while (next && config.current.autoplay && duration / config.current.rate < narrationBufferTarget(underruns).start) {
             let upcoming = bufferQueue.find(item => next && sameClip(item.clip, next))
             if (!upcoming) {
               upcoming = queue(next, false)
@@ -597,9 +612,14 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
             if (!stillHere()) return
             if (!decoded) {
               const index = bufferQueue.indexOf(upcoming)
-              upcoming = queue(upcoming.clip, true)
-              if (index < 0) bufferQueue.push(upcoming)
-              else bufferQueue[index] = upcoming
+              const replacement = bufferQueue.find(item => sameClip(item.clip, upcoming!.clip))
+              if (replacement && replacement !== upcoming) upcoming = replacement
+              else if (!upcoming.retried) {
+                upcoming = queue(upcoming.clip, true)
+                upcoming.retried = true
+                if (index < 0) bufferQueue.push(upcoming)
+                else bufferQueue[index] = upcoming
+              }
               decoded = await upcoming.promise
               if (!stillHere()) return
               if (!decoded) throw new Error(upcoming.error || 'The next clip could not be rendered.')
