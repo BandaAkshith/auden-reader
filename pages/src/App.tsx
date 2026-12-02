@@ -6,7 +6,7 @@ import { sample } from './sample'
 import { useNarration, type Position } from './useNarration'
 import { bookStructure, paginate, splitSentences, type PageFragment } from './readingLayout'
 import { naturalVoiceChoices, type NaturalVoiceChoice } from './voiceCatalog'
-import { TARGET_READY_BUFFER_BATCHES } from './playbackClips'
+import { NARRATION_BATCH_SECONDS } from './playbackClips'
 import { wordStartAt } from './wordTiming'
 import { narrationRates } from './narrationAudio'
 import { usePreference } from './readerPreferences'
@@ -844,7 +844,9 @@ function Reader({ book, passages, dark, toggleTheme, save, onBack }: {
           {nextChapter !== undefined && <button className="secondary compact" onClick={() => narration.play({ index: nextChapter, offset: 0 })}><SkipForward size={15} /> Listen from next chapter</button>}
         </div>
       </>}
-      {narration.buffered > 0 && <div className="reader-message"><Check size={14}/> {narration.buffered} of {TARGET_READY_BUFFER_BATCHES} batches ready ahead</div>}
+      {narration.buffered && <div className="reader-message"><Check size={14}/> {narration.buffered.phase
+        ? `${narration.buffered.phase === 'opening' ? 'Preparing first batch' : 'Refilling playback'} · ${Math.min(narration.buffered.seconds, NARRATION_BATCH_SECONDS)} / ${NARRATION_BATCH_SECONDS} seconds ready`
+        : `${clipSeconds(narration.buffered.seconds)} of audio ready ahead`}</div>}
       {narration.playingVoice && narration.playingVoice !== naturalVoiceChoices[narration.naturalVoice] &&
         <div className="reader-message">Playing {narration.playingVoice}. The selected voice starts with newly generated batches.</div>}
       {(message || !narration.supported) && <div className="reader-message" role="status"><Check size={14}/>{message || 'Narration is unavailable in this browser.'}</div>}

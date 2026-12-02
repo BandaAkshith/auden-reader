@@ -3,6 +3,7 @@ import { firstSentence, splitSentences } from './readingLayout'
 export const FIRST_BATCH_SIZE = 6
 export const SUBSEQUENT_BATCH_SIZE = 8
 export const TARGET_READY_BUFFER_BATCHES = 3
+export const NARRATION_BATCH_SECONDS = 20
 
 export type Position = { index: number; offset: number }
 export type Clip = { point: Position; end: number; next: Position; text: string }

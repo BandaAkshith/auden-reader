@@ -10,7 +10,7 @@ const scope = self as unknown as {
 }
 
 env.allowLocalModels = false
-env.backends.onnx.wasm.numThreads = 1
+env.backends.onnx.wasm.numThreads = self.crossOriginIsolated ? Math.min(3, navigator.hardwareConcurrency || 1) : 1
 env.backends.onnx.wasm.wasmPaths = {
   wasm: new URL(wasmUrl, self.location.href).href,
   mjs: new URL(moduleUrl, self.location.href).href,
