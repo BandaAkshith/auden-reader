@@ -8,6 +8,15 @@ export function utteranceWords(original: string[], spoken: string[], ranges: { p
   })
 }
 
+export function hasUnspokenSentence(expected: ReturnType<typeof utteranceWords>, aligned: TimedWord[]) {
+  // Require positive evidence from elsewhere in the utterance. An unavailable
+  // aligner or an unfamiliar accent must not hold up every clip.
+  if (aligned.length < 3) return false
+  const parts = new Set(expected.map(word => word.part))
+  return parts.size > 1 && [...parts].some(part =>
+    expected.filter(word => word.part === part).length >= 3 && !aligned.some(word => word.part === part))
+}
+
 export function createWordAligner() {
   let worker: Worker | undefined
   let sequence = 0

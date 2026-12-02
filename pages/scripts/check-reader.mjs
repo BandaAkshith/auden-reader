@@ -16,7 +16,7 @@ try {
   }
 
   const { paginate, bookStructure } = await import(pathToFileURL(join(temporary, 'readingLayout.mjs')))
-  const { makeClip, nextReadable, narrationBatch, batchUtterances, positionInClip, spokenText, deliveryFor, trimAudioPadding, FIRST_BATCH_SIZE, SUBSEQUENT_BATCH_SIZE, TARGET_READY_BUFFER_BATCHES } = await import(pathToFileURL(join(temporary, 'playbackClips.mjs')))
+  const { makeClip, nextReadable, narrationBatch, batchUtterances, positionInClip, spokenText, trimAudioPadding, FIRST_BATCH_SIZE, SUBSEQUENT_BATCH_SIZE, TARGET_READY_BUFFER_BATCHES } = await import(pathToFileURL(join(temporary, 'playbackClips.mjs')))
   const { createQwenRenderQueue, DEFAULT_QWEN_VOICE, permitsDeviceSpeech, QWEN_UTTERANCE_CHARACTERS, QWEN_DIRECTION, qwenVoices, voiceEngines } = await import(pathToFileURL(join(temporary, 'qwen.mjs')))
   const { ROLLING_START_SECONDS, rollingWindow } = await import(pathToFileURL(join(temporary, 'rollingNarration.mjs')))
   assert.equal(ROLLING_START_SECONDS, 30)
@@ -119,14 +119,10 @@ try {
   assert.equal(rebuiltOpening, longSentence)
   assert.deepEqual(batchUtterances(Array(10).fill('The lamp glowed.'), QWEN_UTTERANCE_CHARACTERS, () => QWEN_DIRECTION).map(item => item.ranges.length), [10])
   assert.equal(narrationBatch(book, opening.next, skipTitle, 8).sentences, 3)
-  const utterances = batchUtterances(opening.parts.map(part => part.text), 220, deliveryFor)
+  const utterances = batchUtterances(opening.parts.map(part => part.text), 220, () => QWEN_DIRECTION)
   assert(utterances.every(item => item.text.length <= 220))
   assert.equal(utterances.map(item => item.text).join(' '), opening.parts.map(part => part.text.trim()).join(' '))
-  assert(utterances.some(item => item.direction === 'emphatic' && item.text === '“Go away,” he shouted.'))
-  const dialogue = ['The hall was quiet.', '“Go away,” he shouted.', '“I miss her,” she said through tears.']
-  assert.equal(deliveryFor(dialogue[1]), 'emphatic')
-  assert.equal(deliveryFor(dialogue[2]), 'sad')
-  assert.equal(deliveryFor('The window snapped shut.'), 'plain')
+  assert(utterances.every(item => item.direction === 'plain'))
   assert.equal(spokenText('Chu chu!', 'The train left the station.'), 'Choo-choo!')
   assert.equal(spokenText('Tuk tuk.', 'She knocked on the door.'), 'Tuck. Tuck.')
   assert.equal(spokenText('Tuk tuk passed by.', 'We were stuck in traffic.'), 'Tuk tuk passed by.')
@@ -156,17 +152,17 @@ try {
   signal.fill(.5, 350, 450)
   assert.equal(trimAudioPadding(signal, 1000).length, 235)
   assert.equal(trimAudioPadding(new Float32Array(100), 1000).length, 100)
-  const { stretchSpeech, levelQwenSpeech, matchQwenPace, QWEN_PLAYBACK_RATE, QWEN_SPEECH_LEVEL_DBFS } = await import(pathToFileURL(join(temporary, 'narrationAudio.mjs')))
+  const { stretchSpeech, levelQwenSpeech, shortenQwenPauses, hasQwenSpeech, QWEN_PLAYBACK_RATE, QWEN_SPEECH_LEVEL_DBFS } = await import(pathToFileURL(join(temporary, 'narrationAudio.mjs')))
   const sampleRate = 24_000
   const pitch = 145
   const tone = Float32Array.from({ length: sampleRate }, (_, i) => .1 * Math.sin(i * 2 * Math.PI * pitch / sampleRate))
-  const slowClip = Float32Array.from({ length: sampleRate * 6 }, (_, i) => tone[i % tone.length])
-  const matched = matchQwenPace(slowClip, sampleRate, 'The station was quiet as Mara walked through the door.')
-  assert.equal(matched.length, Math.round(slowClip.length / 1.08))
+  assert(hasQwenSpeech(tone, sampleRate, 3))
+  assert(!hasQwenSpeech(new Float32Array(sampleRate), sampleRate, 3))
+  assert(!hasQwenSpeech(tone.subarray(0, sampleRate * .02), sampleRate, 3))
   const withLongPause = new Float32Array(sampleRate * 5)
   withLongPause.set(tone)
   withLongPause.set(tone, sampleRate * 4)
-  const shortened = matchQwenPace(withLongPause, sampleRate, 'The station was quiet as Mara walked through the door.')
+  const shortened = shortenQwenPauses(withLongPause, sampleRate)
   assert(shortened.length / sampleRate < 2.24)
   // Repeated gaps must be shortened even if the utterance was already fast.
   const burst = tone.subarray(0, sampleRate * .25)
@@ -174,13 +170,12 @@ try {
   choppy.set(burst)
   choppy.set(burst, sampleRate * .5)
   choppy.set(burst, sampleRate)
-  const flowed = matchQwenPace(choppy, sampleRate, 'She turned back. The rain fell.')
+  const flowed = shortenQwenPauses(choppy, sampleRate)
   assert(flowed.length / sampleRate < 1.12)
   const naturalPause = new Float32Array(sampleRate * 2.125)
   naturalPause.set(tone)
   naturalPause.set(tone, sampleRate * 1.125)
-  assert.equal(matchQwenPace(naturalPause, sampleRate, 'She turned back. The rain fell.'), naturalPause)
-  assert.equal(matchQwenPace(tone, sampleRate, '...'), tone)
+  assert.equal(shortenQwenPauses(naturalPause, sampleRate), naturalPause)
   assert.equal(stretchSpeech(tone, sampleRate, 1), tone)
   for (const speed of [.75, QWEN_PLAYBACK_RATE, 1.15, 1.5, 2]) {
     const stretched = stretchSpeech(tone, sampleRate, speed)
@@ -214,7 +209,7 @@ try {
     }
   }
   const { acousticWord, forcedWordSpans, wordAt, wordRanges, wordStartAt } = await import(pathToFileURL(join(temporary, 'wordTiming.mjs')))
-  const { utteranceWords } = await import(pathToFileURL(join(temporary, 'wordAlignment.mjs')))
+  const { hasUnspokenSentence, utteranceWords } = await import(pathToFileURL(join(temporary, 'wordAlignment.mjs')))
   assert.deepEqual(wordRanges('“We’re ready.”').map(word => word.text), ['We’re', 'ready'])
   assert.equal(wordStartAt('The old ferry arrived.', 10), 8)
   assert.equal(wordStartAt('The old ferry arrived.', 7), 8)
@@ -233,10 +228,14 @@ try {
   assert.equal(wordAt(words, .15), words[1])
   const originals = ['Chu chu! The train left.', 'The lamp glowed.']
   const spoken = [spokenText(originals[0], originals[0]), originals[1]]
-  const audioUtterances = batchUtterances(spoken, 220, deliveryFor)
+  const audioUtterances = batchUtterances(spoken, 220, () => QWEN_DIRECTION)
   const ranges = utteranceWords(originals, spoken, audioUtterances[0].ranges)
   assert.deepEqual(ranges.map(word => [word.text, originals[word.part].slice(word.from, word.to)]).slice(0, 4),
     [['Choo', 'Chu'], ['choo', 'chu'], ['The', 'The'], ['train', 'train']])
+  const matched = ranges.filter(word => word.part === 0).map(word => ({ ...word, start: 0, end: .1 }))
+  assert(hasUnspokenSentence(ranges, matched))
+  assert(!hasUnspokenSentence(ranges, []))
+  assert(!hasUnspokenSentence(ranges, [...matched, { ...ranges.at(-1), start: 1, end: 1.1 }]))
   console.log('Reader regression checks passed.')
 } finally {
   await rm(temporary, { recursive: true, force: true })

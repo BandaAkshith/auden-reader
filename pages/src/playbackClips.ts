@@ -104,21 +104,6 @@ export function spokenText(text: string, context: string) {
   return text
 }
 
-export function deliveryFor(text: string) {
-  if (!/["“”]/.test(text)) return 'plain'
-  if (/\b(?:whispered|said softly)\b/i.test(text)) return 'quiet'
-  if (/\b(?:said angrily|shouted|snapped|yelled)\b/i.test(text)) return 'emphatic'
-  if (/\b(?:said sadly|said through tears|sobbed)\b/i.test(text)) return 'sad'
-  return 'plain'
-}
-
-export const delivery = {
-  plain: { pace: 1, pitch: 1, volume: 1 },
-  quiet: { pace: .93, pitch: .94, volume: .75 },
-  emphatic: { pace: 1.08, pitch: 1.05, volume: 1 },
-  sad: { pace: .89, pitch: .93, volume: .88 },
-}
-
 export function trimAudioPadding(samples: Float32Array, sampleRate: number) {
   // Look for speech in both directions and retain a small punctuation pause.
   const threshold = .004

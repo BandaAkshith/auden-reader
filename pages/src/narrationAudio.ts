@@ -1,5 +1,3 @@
-import { wordRanges } from './wordTiming'
-
 // Overlap nearby matching portions of speech so the clip's length changes
 // without shifting the pitch of the narrator.
 export function stretchSpeech(input: Float32Array, sampleRate: number, speed: number) {
@@ -46,19 +44,19 @@ export const QWEN_SPEECH_LEVEL_DBFS = -24
 export const QWEN_NARRATION_WORDS_PER_MINUTE = 160
 export const QWEN_PLAYBACK_RATE = 1.05
 
-export function matchQwenPace(samples: Float32Array, sampleRate: number, text: string) {
-  const words = wordRanges(text).length
-  if (!words) return samples
-  const targetSeconds = Math.max(.75, words * 60 / QWEN_NARRATION_WORDS_PER_MINUTE)
-  const trimmed = shortenQwenPauses(samples, sampleRate)
-  const ratio = trimmed.length / sampleRate / targetSeconds
-  // Apply one small correction to the entire utterance, independent of alignment.
-  if (ratio < .92) return stretchSpeech(trimmed, sampleRate, .97)
-  if (ratio > 1.08) return stretchSpeech(trimmed, sampleRate, 1.08)
-  return trimmed
+export function hasQwenSpeech(samples: Float32Array, sampleRate: number, wordCount: number) {
+  if (!wordCount) return true
+  const frameSize = Math.max(1, Math.round(sampleRate * .02))
+  let active = 0
+  for (let start = 0; start + frameSize <= samples.length; start += frameSize) {
+    let power = 0
+    for (let i = start; i < start + frameSize; i++) power += samples[i] ** 2
+    if (power >= .003 ** 2 * frameSize) active += frameSize
+  }
+  return active >= Math.min(wordCount * .065, .08 + wordCount * .05) * sampleRate
 }
 
-function shortenQwenPauses(samples: Float32Array, sampleRate: number) {
+export function shortenQwenPauses(samples: Float32Array, sampleRate: number) {
   const step = Math.max(1, Math.round(sampleRate * .01))
   const minimumPause = Math.round(sampleRate * .22)
   const retainedPause = Math.round(sampleRate * .16)

@@ -858,7 +858,7 @@ function Reader({ book, passages, dark, toggleTheme, save, onBack }: {
           : narration.engine !== 'device' && <button className="secondary compact" disabled={!narration.supported || narration.preparation !== 'idle' || narration.state !== 'idle'}
             onClick={() => void narration.prepareKokoro()}>{narration.preparation === 'ready' ? 'Kokoro ready' : narration.preparation === 'preparing' ? 'Preparing Kokoro…' : 'Prepare Kokoro'}</button>}
           <button className="secondary compact" disabled={!narration.supported || narration.state === 'loading' || narration.preparingBook} onClick={() => narration.play(position, true)}>Preview voice</button>
-          {narration.engine === 'qwen' ? <p>Narration pace · {Math.round(QWEN_NARRATION_WORDS_PER_MINUTE * QWEN_PLAYBACK_RATE)} words/min target</p>
+          {narration.engine === 'qwen' ? <p>Narration pace · {QWEN_PLAYBACK_RATE}×</p>
             : <label>Speed <select value={narration.rate} onChange={event => narration.setRate(Number(event.target.value))}>{readingRates.map(value => <option key={value} value={value}>{value}×</option>)}</select></label>}
           <label><Timer size={15} /> Sleep timer <select value={narration.minutes} onChange={event => narration.setSleepTimer(Number(event.target.value))}><option value={0}>Off</option><option value={-1}>End of chapter</option><option value={15}>15 min</option><option value={30}>30 min</option><option value={60}>60 min</option></select></label>
           <label><input type="checkbox" checked={follow} onChange={event => setFollow(event.target.checked)} /> Follow narration</label>
