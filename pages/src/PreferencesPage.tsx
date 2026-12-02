@@ -4,7 +4,6 @@ import { useNarrationRate, usePreference } from './readerPreferences'
 import { narrationRates } from './narrationAudio'
 import { naturalVoiceChoices, type NaturalVoiceChoice } from './voiceCatalog'
 import { ProfileAppearance, type Constellation } from './ProfileAppearance'
-import { DEFAULT_QWEN_VOICE, onQwenCompanion, qwenVoices, voiceEngineLabels, voiceEngines, type QwenVoice } from './qwen'
 
 export const layouts = ['single', 'spread', 'scroll'] as const
 export const papers = ['match', 'parchment', 'white', 'night', 'contrast'] as const
@@ -25,10 +24,8 @@ export function PreferencesPage({ dark, setDark, logout, constellation, setConst
   const [typeface, setTypeface] = usePreference<typeof typefaces[number]>('typeface', 'literary', typefaces)
   const [spacing, setSpacing] = usePreference<number>('line-spacing', 1.65, [1.45, 1.65, 1.9, 2.2])
   const [follow, setFollow] = usePreference<boolean>('follow-narration', true)
-  const [engine, setEngine] = usePreference<typeof voiceEngines[number]>('playback-engine', onQwenCompanion() ? 'qwen' : 'auto', voiceEngines)
   const [voice, setVoice] = usePreference<NaturalVoiceChoice>('natural-voice', 'am_michael', Object.keys(naturalVoiceChoices) as NaturalVoiceChoice[])
-  const [qwenVoice, setQwenVoice] = usePreference<QwenVoice>('qwen-voice', DEFAULT_QWEN_VOICE, qwenVoices)
-  const [rate, setRate] = useNarrationRate(engine === 'qwen')
+  const [rate, setRate] = useNarrationRate()
   const [autoplay, setAutoplay] = usePreference<boolean>('playback-autoplay', true)
 
   return <section className="preferences-page">
@@ -50,14 +47,11 @@ export function PreferencesPage({ dark, setDark, logout, constellation, setConst
     <section className="preferences-card" aria-labelledby="audio-preferences">
       <h2 id="audio-preferences"><Headphones size={20} /> Narration</h2>
       <div className="preferences-grid">
-        <label>Voice engine <select value={engine} onChange={event => setEngine(event.target.value as typeof engine)}>{voiceEngines.map(value => <option key={value} value={value}>{voiceEngineLabels[value]}</option>)}</select></label>
-        {engine === 'qwen' ? <label>Qwen voice <select value={qwenVoice} onChange={event => setQwenVoice(event.target.value as QwenVoice)}>{qwenVoices.map(value => <option key={value}>{value}</option>)}</select></label>
-          : engine !== 'device' && <label>Kokoro voice <select value={voice} onChange={event => setVoice(event.target.value as NaturalVoiceChoice)}>{Object.entries(naturalVoiceChoices).map(([key, label]) => <option value={key} key={key}>{label}</option>)}</select></label>}
+        <label>Voice <select value={voice} onChange={event => setVoice(event.target.value as NaturalVoiceChoice)}>{Object.entries(naturalVoiceChoices).map(([key, label]) => <option value={key} key={key}>{label}</option>)}</select></label>
         <label>Speaking speed <select value={rate} onChange={event => setRate(Number(event.target.value))}>{narrationRates.map(speed => <option key={speed} value={speed}>{speed}×</option>)}</select></label>
         <label className="settings-check"><input type="checkbox" checked={autoplay} onChange={event => setAutoplay(event.target.checked)} /> Autoplay</label>
         <label className="settings-check"><input type="checkbox" checked={follow} onChange={event => setFollow(event.target.checked)} /> Follow narration</label>
       </div>
-      {engine === 'qwen' && <p className="narration-help">Qwen3-TTS uses the free Auden companion on your Mac. <a href="https://github.com/BandaAkshith/auden-reader#qwen3-tts-on-apple-silicon" target="_blank" rel="noreferrer">Local setup</a></p>}
     </section>
     <section className="preferences-card" aria-labelledby="device-preferences">
       <h2 id="device-preferences"><UserRound size={20} /> Device account</h2>

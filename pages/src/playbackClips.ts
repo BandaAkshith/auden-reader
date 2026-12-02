@@ -65,7 +65,7 @@ export function narrationBatch(passages: string[], start: Position, shouldSkip: 
 
 // Model input can be smaller than a batch. Stitch the rendered pieces before
 // counting the batch as ready so long sentences never change its boundaries.
-export function batchUtterances<Direction extends string>(sentences: string[], maximumCharacters: number, deliveryOf: (text: string) => Direction, standalone?: (text: string) => boolean) {
+export function batchUtterances<Direction extends string>(sentences: string[], maximumCharacters: number, deliveryOf: (text: string) => Direction) {
   const utterances: { text: string; direction: Direction; ranges: { part: number; from: number; to: number }[] }[] = []
   for (const [part, sentence] of sentences.entries()) {
     const direction = deliveryOf(sentence)
@@ -73,8 +73,7 @@ export function batchUtterances<Direction extends string>(sentences: string[], m
     let from = sentence.length - sentence.trimStart().length
     while (remaining) {
       const previous = utterances.at(-1)
-      if (previous?.direction === direction && !standalone?.(previous.text) && !standalone?.(remaining)
-        && previous.text.length + 1 + remaining.length <= maximumCharacters) {
+      if (previous?.direction === direction && previous.text.length + 1 + remaining.length <= maximumCharacters) {
         previous.text += ' ' + remaining
         previous.ranges.push({ part, from, to: from + remaining.length })
         break

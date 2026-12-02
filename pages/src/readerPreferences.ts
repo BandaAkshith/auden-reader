@@ -20,8 +20,6 @@ export function usePreference<T extends string | number | boolean>(key: string, 
   return [value, setValue] as const
 }
 
-export function useNarrationRate(qwen: boolean) {
-  const general = usePreference<number>('rate', DEFAULT_NARRATION_RATE, narrationRates)
-  const qwenRate = usePreference<number>('qwen-rate', DEFAULT_NARRATION_RATE, narrationRates)
-  return qwen ? qwenRate : general
+export function useNarrationRate() {
+  return usePreference<number>('rate', DEFAULT_NARRATION_RATE, narrationRates)
 }

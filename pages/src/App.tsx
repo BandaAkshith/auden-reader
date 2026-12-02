@@ -4,18 +4,16 @@ import { extractPdfIllustrations, importBook } from './importBook'
 import { listBooks, readIllustrations, readOriginal, readPassages, removeBook, saveIllustrations, storeBook, updateBook, type Book, type OutlineEntry, type PdfIllustration } from './library'
 import { sample } from './sample'
 import { useNarration, type Position } from './useNarration'
-import { ROLLING_START_SECONDS } from './rollingNarration'
 import { bookStructure, paginate, splitSentences, type PageFragment } from './readingLayout'
 import { naturalVoiceChoices, type NaturalVoiceChoice } from './voiceCatalog'
 import { TARGET_READY_BUFFER_BATCHES } from './playbackClips'
 import { wordStartAt } from './wordTiming'
-import { narrationRates, QWEN_NARRATION_WORDS_PER_MINUTE } from './narrationAudio'
+import { narrationRates } from './narrationAudio'
 import { usePreference } from './readerPreferences'
 import { AccountPage } from './AccountPage'
 import { PreferencesPage, layouts, papers, typefaces } from './PreferencesPage'
 import { profile, openLibraryAfterAccountChange, signOut } from './accounts'
 import { constellationOptions, ConstellationAvatar, type Constellation } from './ProfileAppearance'
-import { onQwenCompanion, qwenLocalUrl, qwenVoices, voiceEngineLabels, voiceEngines, type QwenVoice } from './qwen'
 import { dayKey, loadInsights, summarizeInsights, useReadingSession } from './insights'
 
 const OriginalPdf = lazy(() => import('./OriginalPdf'))
@@ -489,8 +487,7 @@ function Reader({ book, passages, dark, toggleTheme, save, onBack }: {
     if (follow) go(point.index, previous?.index !== point.index, point.offset, false)
     pendingProgress.current = point
     progressTimer.current ??= window.setTimeout(flushProgress, 1500)
-  }, setMessage, index => structure.printedPassages.has(index) || index === structure.printed, nextChapter,
-  book.format === 'PDF' ? book.id : undefined)
+  }, setMessage, index => structure.printedPassages.has(index) || index === structure.printed, nextChapter)
 
   useEffect(() => {
     if (narration.state === 'idle' || narration.state === 'paused') flushProgress()
@@ -557,7 +554,7 @@ function Reader({ book, passages, dark, toggleTheme, save, onBack }: {
 
   useEffect(() => {
     if (follow && layout === 'scroll' && narration.state === 'playing' && narration.boundary) {
-      const highlighted = text.current?.querySelector('mark, .narration-sentence')
+      const highlighted = text.current?.querySelector('mark')
       highlighted?.scrollIntoView({ block: 'nearest' })
     }
   }, [follow, layout, narration.boundary, narration.state])
@@ -649,12 +646,11 @@ function Reader({ book, passages, dark, toggleTheme, save, onBack }: {
         const displayed = passage.slice(from, to)
         const markStart = boundary && Math.max(from, boundary.start)
         const markEnd = boundary && Math.min(to, boundary.end)
-        const sentenceHighlight = boundary?.sentence && markStart < markEnd
-        return <span key={from} className={sentenceHighlight ? 'read-sentence narration-sentence' : 'read-sentence'} role="button" tabIndex={0} title="Listen from here"
+        return <span key={from} className="read-sentence" role="button" tabIndex={0} title="Listen from here"
           onClick={event => listenAtPointer(event, index, from, displayed)}
           onKeyDown={event => {
             if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); listenHere(index, from) }
-          }}>{boundary && !boundary.sentence && markStart < markEnd
+          }}>{boundary && markStart < markEnd
             ? <>{passage.slice(from, markStart)}<mark>{passage.slice(markStart, markEnd)}</mark>{passage.slice(markEnd, to)}</>
             : displayed}</span>
       })}
@@ -826,9 +822,9 @@ function Reader({ book, passages, dark, toggleTheme, save, onBack }: {
         {pageNavigation('Reader pages')}
       </>}
     <div className={`player ${collapsed ? '' : 'player-settings-open'}`}>
-      <div className="player-main"><span className="player-icon"><Headphones size={19} /></span><div><strong>{narration.speaker === 'device' ? 'Device voice' : narration.speaker === 'natural' || preparing ? narration.engine === 'qwen' ? 'Qwen3-TTS' : 'Kokoro' : 'Audiobook'}</strong>
+      <div className="player-main"><span className="player-icon"><Headphones size={19} /></span><div><strong>Kokoro</strong>
         <small>{preparing ? (narration.state === 'loading' ? 'Preparing narration' : 'Buffering next clip') : `Passage ${(narration.state !== 'idle' && speakingPosition.current ? speakingPosition.current.index : cursor) + 1}`}</small></div>
-        <button className="primary compact" disabled={!narration.supported || narration.preparingBook} onClick={() => narration.toggle(position)}>{narration.state === 'playing' || preparing ? <Pause size={16} /> : <Play size={16} />} {actionName}</button>
+        <button className="primary compact" disabled={!narration.supported} onClick={() => narration.toggle(position)}>{narration.state === 'playing' || preparing ? <Pause size={16} /> : <Play size={16} />} {actionName}</button>
         <button className="icon-button" disabled={narration.state === 'idle'} aria-label="Stop narration" onClick={() => { narration.stop(); setMessage('') }}><Square size={15} /></button>
         <button className="secondary compact" aria-expanded={!collapsed} onClick={() => setCollapsed(value => !value)}>{collapsed ? 'Audio settings' : 'Hide settings'}</button>
         <label className="autoplay-toggle"><input type="checkbox" checked={narration.autoplay} onChange={event => narration.setAutoplay(event.target.checked)} /> Autoplay</label></div>
@@ -836,47 +832,20 @@ function Reader({ book, passages, dark, toggleTheme, save, onBack }: {
         <button className="icon-button" aria-label="Back 10 seconds in this clip" onClick={() => narration.seek(narration.clock.elapsed - 10)}><RotateCcw size={16} /></button>
         <span>{clipSeconds(narration.clock.elapsed)}</span><input type="range" aria-label="Position in current audio clip" min={0} max={narration.clock.duration} step=".1" value={narration.clock.elapsed} onChange={event => narration.seek(Number(event.target.value))} /><span>{clipSeconds(narration.clock.duration)}</span>
       </div>}
-      {book.format === 'PDF' && narration.engine === 'qwen' && <div className="reader-message">
-        {narration.archive?.complete ? <><button className="secondary compact" disabled={!narration.supported || narration.state !== 'idle'}
-          onClick={() => narration.playSaved(position)}>Play saved audio</button><span><Check size={14} /> Full PDF audio saved · {narration.qwenVoice}</span></>
-          : <><button className="secondary compact" disabled={!narration.supported || narration.state !== 'idle'}
-            onClick={narration.preparingBook ? () => { narration.stop(); setMessage('Preparation paused. Saved audio is kept.') } : narration.prepareFullBook}>
-            {narration.preparingBook ? 'Pause PDF preparation' : narration.archive?.count ? 'Resume PDF preparation' : 'Prepare full PDF audio'}
-          </button><span>Save audio for the entire PDF in this browser.
-            {book.wordCount > 10000 && ` Estimated storage ${(book.wordCount * 60 * 48000 / QWEN_NARRATION_WORDS_PER_MINUTE / 1e9).toFixed(1)} GB.`}</span></>}
-      </div>}
       {!collapsed && <>
         <div className="player-options">
-          <label>Engine <select value={narration.engine} onChange={event => { narration.stop(); setMessage(''); narration.setEngine(event.target.value as typeof narration.engine) }}>{voiceEngines.map(value => <option key={value} value={value}>{voiceEngineLabels[value]}</option>)}</select></label>
-          {narration.engine === 'qwen'
-            ? <label>Voice <select disabled={narration.preparingBook} value={narration.qwenVoice} onChange={event => narration.setQwenVoice(event.target.value as QwenVoice)}>{qwenVoices.map(value => <option key={value}>{value}</option>)}</select></label>
-            : narration.engine !== 'device'
-            ? <label>Voice <select value={narration.naturalVoice} onChange={event => narration.setNaturalVoice(event.target.value as NaturalVoiceChoice)}>{Object.entries(naturalVoiceChoices).map(([id, title]) => <option key={id} value={id}>{title}</option>)}</select></label>
-            : <label>Voice <select value={narration.voiceKey} onChange={event => { narration.stop(); narration.setVoiceKey(event.target.value) }}><option value="">Device default</option>{narration.voices.map(voice => <option key={voice.voiceURI} value={voice.voiceURI}>{voice.name}</option>)}</select></label>}
-          {narration.engine === 'qwen' ? <button className="secondary compact" disabled={narration.qwenPreparation || narration.state !== 'idle'}
-            onClick={() => void narration.prepareQwen()}>{narration.qwenPreparation ? 'Checking Qwen…' : 'Check Qwen connection'}</button>
-          : narration.engine !== 'device' && <button className="secondary compact" disabled={!narration.supported || narration.preparation !== 'idle' || narration.state !== 'idle'}
-            onClick={() => void narration.prepareKokoro()}>{narration.preparation === 'ready' ? 'Kokoro ready' : narration.preparation === 'preparing' ? 'Preparing Kokoro…' : 'Prepare Kokoro'}</button>}
-          <button className="secondary compact" disabled={!narration.supported || narration.state === 'loading' || narration.preparingBook} onClick={() => narration.play(position, true)}>Preview voice</button>
+          <label>Voice <select value={narration.naturalVoice} onChange={event => narration.setNaturalVoice(event.target.value as NaturalVoiceChoice)}>{Object.entries(naturalVoiceChoices).map(([id, title]) => <option key={id} value={id}>{title}</option>)}</select></label>
+          <button className="secondary compact" disabled={!narration.supported || narration.preparation !== 'idle' || narration.state !== 'idle'}
+            onClick={() => void narration.prepareKokoro()}>{narration.preparation === 'ready' ? 'Kokoro ready' : narration.preparation === 'preparing' ? 'Preparing Kokoro…' : 'Prepare Kokoro'}</button>
+          <button className="secondary compact" disabled={!narration.supported || narration.state === 'loading'} onClick={() => narration.play(position, true)}>Preview voice</button>
           <label>Speed <select value={narration.rate} onChange={event => narration.setRate(Number(event.target.value))}>{narrationRates.map(value => <option key={value} value={value}>{value}×</option>)}</select></label>
           <label><Timer size={15} /> Sleep timer <select value={narration.minutes} onChange={event => narration.setSleepTimer(Number(event.target.value))}><option value={0}>Off</option><option value={-1}>End of chapter</option><option value={15}>15 min</option><option value={30}>30 min</option><option value={60}>60 min</option></select></label>
           <label><input type="checkbox" checked={follow} onChange={event => setFollow(event.target.checked)} /> Follow narration</label>
           {nextChapter !== undefined && <button className="secondary compact" onClick={() => narration.play({ index: nextChapter, offset: 0 })}><SkipForward size={15} /> Listen from next chapter</button>}
         </div>
-        {narration.engine === 'qwen' ? <p className="narration-help">Steady narration · Fixed speech level. <a href="https://github.com/BandaAkshith/auden-reader#qwen3-tts-on-apple-silicon" target="_blank" rel="noreferrer">Qwen setup</a>
-          {!onQwenCompanion() && <> · <a href={qwenLocalUrl} target="_blank" rel="noreferrer">Open local Auden</a></>}</p>
-        : narration.engine !== 'device' && <p className="narration-help">{narration.engine === 'auto'
-          ? 'Automatic starts with a device voice when needed and switches to Kokoro when a clip is ready.'
-          : 'Kokoro generates a short opening clip, then prepares the next clips while you listen.'}</p>}
       </>}
-      {narration.rollingBuffer ? <div className="reader-message"><Check size={14}/> {narration.rollingBuffer.priming
-        ? `Preparing rolling playback · ${clipSeconds(Math.min(narration.rollingBuffer.seconds, ROLLING_START_SECONDS))} / ${clipSeconds(ROLLING_START_SECONDS)} ready`
-        : `${clipSeconds(narration.rollingBuffer.seconds)} of audio buffered`}</div>
-        : narration.buffered > 0 && <div className="reader-message"><Check size={14}/> {narration.engine === 'qwen'
-        ? `${narration.buffered} ${narration.buffered === 1 ? 'clip' : 'clips'} ready ahead`
-        : `${narration.buffered} of ${TARGET_READY_BUFFER_BATCHES} batches ready ahead`}</div>}
-      {narration.speaker === 'natural' && narration.playingVoice &&
-        narration.playingVoice !== (narration.engine === 'qwen' ? narration.qwenVoice : naturalVoiceChoices[narration.naturalVoice]) &&
+      {narration.buffered > 0 && <div className="reader-message"><Check size={14}/> {narration.buffered} of {TARGET_READY_BUFFER_BATCHES} batches ready ahead</div>}
+      {narration.playingVoice && narration.playingVoice !== naturalVoiceChoices[narration.naturalVoice] &&
         <div className="reader-message">Playing {narration.playingVoice}. The selected voice starts with newly generated batches.</div>}
       {(message || !narration.supported) && <div className="reader-message" role="status"><Check size={14}/>{message || 'Narration is unavailable in this browser.'}</div>}
     </div>
