@@ -19,12 +19,12 @@ try {
   const { makeClip, nextReadable, narrationBatch, batchUtterances, positionInClip, spokenText, deliveryFor, trimAudioPadding, FIRST_BATCH_SIZE, SUBSEQUENT_BATCH_SIZE, TARGET_READY_BUFFER_BATCHES } = await import(pathToFileURL(join(temporary, 'playbackClips.mjs')))
   const { createQwenRenderQueue, DEFAULT_QWEN_VOICE, permitsDeviceSpeech, QWEN_UTTERANCE_CHARACTERS, QWEN_DIRECTION, qwenVoices, voiceEngines } = await import(pathToFileURL(join(temporary, 'qwen.mjs')))
   const { ROLLING_START_SECONDS, rollingWindow } = await import(pathToFileURL(join(temporary, 'rollingNarration.mjs')))
-  assert.equal(ROLLING_START_SECONDS, 300)
-  assert.deepEqual(rollingWindow(119.99), { end: 300, discardThrough: 0 })
-  assert.deepEqual(rollingWindow(120), { end: 480, discardThrough: 60 })
-  assert.deepEqual(rollingWindow(239.99), { end: 480, discardThrough: 60 })
-  assert.deepEqual(rollingWindow(240), { end: 600, discardThrough: 180 })
-  assert.deepEqual(rollingWindow(360), { end: 720, discardThrough: 300 })
+  assert.equal(ROLLING_START_SECONDS, 30)
+  assert.deepEqual(rollingWindow(0), { end: 90, discardThrough: 0 })
+  assert.deepEqual(rollingWindow(29.99), { end: 90, discardThrough: 0 })
+  assert.deepEqual(rollingWindow(30), { end: 120, discardThrough: 0 })
+  assert.deepEqual(rollingWindow(60), { end: 150, discardThrough: 30 })
+  assert.deepEqual(rollingWindow(3600), { end: 3690, discardThrough: 3570 })
   assert.deepEqual(voiceEngines.filter(permitsDeviceSpeech), ['auto', 'device'])
   const passages = ['Chapter 1: Arrival', 'Part I: The Harbor', 'A long line with words in it. '.repeat(90),
     'Chapter 2: Departure', 'Part II: The Coast', 'Then the ship left. '.repeat(80), 'Afterword', 'Appendix']

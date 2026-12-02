@@ -1,10 +1,10 @@
-export const ROLLING_BATCH_SECONDS = 60
-export const ROLLING_START_SECONDS = 5 * ROLLING_BATCH_SECONDS
+export const ROLLING_START_SECONDS = 30
+const READY_BATCHES_AHEAD = 2
 
 export function rollingWindow(secondsPlayed: number) {
-  const refill = Math.floor(secondsPlayed / (2 * ROLLING_BATCH_SECONDS))
+  const batch = Math.floor(Math.max(0, secondsPlayed) / ROLLING_START_SECONDS)
   return {
-    end: refill ? (6 + 2 * refill) * ROLLING_BATCH_SECONDS : ROLLING_START_SECONDS,
-    discardThrough: refill ? (2 * refill - 1) * ROLLING_BATCH_SECONDS : 0,
+    end: (batch + 1 + READY_BATCHES_AHEAD) * ROLLING_START_SECONDS,
+    discardThrough: Math.max(0, batch - 1) * ROLLING_START_SECONDS,
   }
 }

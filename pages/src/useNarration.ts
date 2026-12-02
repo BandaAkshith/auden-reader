@@ -445,7 +445,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
     let bufferQueue: Prediction[] = []
     const inFlight: (Prediction | undefined)[] = []
     let rollingPosition = 0
-    let rollingEnd = ROLLING_START_SECONDS
+    let rollingEnd = rollingWindow(0).end
     let rollingCurrentSeconds = 0
     let rollingHistory: { job: Prediction; start: number; end: number }[] = []
     let rollingRetry: Position | undefined
@@ -917,7 +917,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
         await prepareSession()
         if (!stillHere()) return
         let active = job ?? queue(clip, !automatic)
-        if (!rolling) prefetch()
+        prefetch()
         let buffer = await active.promise
         if (!buffer && stillHere()) {
           config.current.report('Retrying this narration clip…')
@@ -1077,18 +1077,19 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
           let next: SpeechClip | undefined = opening
           let ready = 0
           const jobs: Prediction[] = []
-          while (next && stillHere() && ready < ROLLING_START_SECONDS) {
+          while (next && stillHere()) {
             const run: Prediction[] = []
             for (const lane of qwenStreaming ? [0, 1, 2] as const : [0] as const) {
               if (!next) break
               run.push(queue(next, false, lane))
               next = nextClip(next.next)
             }
-            for (let job of run) {
+            for (const [lane, prediction] of run.entries()) {
+              let job = prediction
               let buffer = await job.promise
               if (!stillHere()) return
               if (!buffer) {
-                job = queue(job.clip, false)
+                job = queue(job.clip, true, lane as Lane | 2)
                 buffer = await job.promise
               }
               if (!stillHere()) return
@@ -1096,10 +1097,14 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
               ready += buffer.duration
               jobs.push(job)
               publishRolling(true, ready)
+              if (ready >= ROLLING_START_SECONDS) {
+                // Hand the remaining renders to the live queue and start audio now.
+                bufferQueue = jobs.concat(run.slice(lane + 1))
+                advance(opening)
+                return
+              }
             }
           }
-          if (!stillHere()) return
-          await jobs[0]?.firstAlignment
           if (!stillHere()) return
           bufferQueue = jobs
           advance(opening)

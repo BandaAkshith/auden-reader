@@ -67,6 +67,6 @@ The Qwen companion renders groups of utterances with native MLX batching and sen
 
 Kokoro and Qwen retry a failed clip at the same reading position. If generation repeatedly fails, Resume retries the affected passage with the selected engine.
 
-For a PDF, **Listen** prepares five minutes of Qwen audio from the current position, or the remaining text if it ends sooner. As you listen with autoplay, Auden prepares the next few minutes in the background and releases older audio. The player shows how much audio is ready. A slow companion can still exhaust the buffer if it generates audio more slowly than you listen.
+For a PDF, **Listen** starts once about 30 seconds of Qwen audio is ready from the current position, or sooner if you reach the end. With autoplay, Auden starts preparing the next 30-second batches immediately, aims to stay up to two batches ahead, and releases older audio. The player shows how much audio is ready. A slow companion can still exhaust the buffer if it generates audio more slowly than you listen.
 
 **Prepare full PDF audio** optionally saves the entire PDF in this browser with the selected Qwen voice and word timings. You can pause and resume preparation, including after reopening the document. Once preparation finishes, choose **Play saved audio**. The preparation controls show an approximate storage estimate for large books. Saved audio is specific to the selected voice and browser library, and is excluded from library backup ZIPs. The reader highlights the current sentence when it cannot confidently time a specific word.
