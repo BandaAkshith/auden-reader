@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { batchUtterances, FIRST_BATCH_SIZE, makeClip, narrationBatch, nextReadable, positionInClip, spokenText, TARGET_READY_BUFFER_BATCHES, trimAudioPadding, type Clip, type NarrationBatch, type Position } from './playbackClips'
 import { profileKey } from './accounts'
-import { usePreference } from './readerPreferences'
+import { useNarrationRate, usePreference } from './readerPreferences'
 import { naturalSpeaker, naturalVoiceChoices, type NaturalVoice, type NaturalVoiceChoice } from './voiceCatalog'
 import { createQwenRenderQueue, DEFAULT_QWEN_VOICE, onQwenCompanion, permitsDeviceSpeech, QWEN_BUFFER_SECONDS, QWEN_DIRECTION, QWEN_READY_CLIPS, QWEN_UTTERANCE_CHARACTERS, qwenVoices, voiceEngines, waitForQwen, type QwenVoice } from './qwen'
-import { hasQwenSpeech, levelQwenSpeech, QWEN_PLAYBACK_RATE, shortenQwenPauses, stretchSpeech } from './narrationAudio'
+import { hasQwenSpeech, levelQwenSpeech, shortenQwenPauses, stretchSpeech } from './narrationAudio'
 import { createWordAligner, hasUnspokenSentence, utteranceWords } from './wordAlignment'
 import { wordAt, wordRanges, type TimedWord } from './wordTiming'
 import { findPreparedClip, readNarrationProgress, readPreparedClip, savePreparedClip, type NarrationProgress } from './library'
@@ -58,8 +58,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
   const [voiceKey, setVoiceKey] = usePreference<string>('voice', '')
   const [naturalVoice, setNaturalVoice] = usePreference<NaturalVoiceChoice>('natural-voice', 'am_michael', Object.keys(naturalVoiceChoices) as NaturalVoiceChoice[])
   const [qwenVoice, setQwenVoice] = usePreference<QwenVoice>('qwen-voice', DEFAULT_QWEN_VOICE, qwenVoices)
-  const [preferredRate, setRate] = usePreference<number>('rate', 1, [0.75, 0.8, 1, 1.15, 1.2, 1.3, 1.5, 1.75, 2])
-  const rate = engine === 'qwen' ? QWEN_PLAYBACK_RATE : preferredRate
+  const [rate, setRate] = useNarrationRate(engine === 'qwen')
   const [state, setState] = useState<State>('idle')
   const [speaker, setSpeaker] = useState<'device' | 'natural' | null>(null)
   const [playingVoice, setPlayingVoice] = useState<string>()
@@ -456,7 +455,6 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
     let bufferQueue: Prediction[] = []
     const inFlight: (Prediction | undefined)[] = []
     let rollingPosition = 0
-    let rollingEnd = rollingWindow(0).end
     let rollingCurrentSeconds = 0
     let rollingHistory: { job: Prediction; start: number; end: number }[] = []
     let rollingRetry: Position | undefined
@@ -678,11 +676,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
 
     function refillRolling(seconds: number) {
       const position = rollingPosition + seconds
-      const { end, discardThrough } = rollingWindow(position)
-      if (end > rollingEnd) {
-        rollingEnd = end
-        rollingHistory = rollingHistory.filter(item => item.end > discardThrough)
-      }
+      const { end } = rollingWindow(position, config.current.rate)
       let readyUntil = rollingPosition + rollingCurrentSeconds
       let next = nextClip(current.next)
       let pending = false
@@ -698,9 +692,9 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
         next = nextClip(item.clip.next)
       }
       bufferQueue.length = retained
-      publishRolling(false, readyUntil - position)
+      publishRolling(false, (readyUntil - position) / config.current.rate)
       scheduleNext()
-      if (!config.current.autoplay || readyUntil >= rollingEnd) return
+      if (!config.current.autoplay || readyUntil >= end) return
       const failed = bufferQueue.find(item => item.result === null)
       if (failed) {
         if (rollingRetry && !order(rollingRetry, failed.clip.point)) return
@@ -898,7 +892,6 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
             bufferQueue.unshift(...rollingHistory.filter(item => item.start >= past.start).map(item => item.job), job)
             rollingHistory = rollingHistory.filter(item => item.start < past.start)
             rollingPosition = past.start
-            rollingEnd = rollingWindow(past.start).end
             advance(past.job.clip, matchWord(past.job)!.start)
           } else if (ready) {
             stopSource()

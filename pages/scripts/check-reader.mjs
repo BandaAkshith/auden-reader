@@ -23,6 +23,7 @@ try {
   assert.deepEqual(rollingWindow(0), { end: 90, discardThrough: 0 })
   assert.deepEqual(rollingWindow(29.99), { end: 90, discardThrough: 0 })
   assert.deepEqual(rollingWindow(30), { end: 120, discardThrough: 0 })
+  assert.deepEqual(rollingWindow(30, 2), { end: 180, discardThrough: 0 })
   assert.deepEqual(rollingWindow(60), { end: 150, discardThrough: 30 })
   assert.deepEqual(rollingWindow(3600), { end: 3690, discardThrough: 3570 })
   assert.deepEqual(voiceEngines.filter(permitsDeviceSpeech), ['auto', 'device'])
@@ -152,7 +153,10 @@ try {
   signal.fill(.5, 350, 450)
   assert.equal(trimAudioPadding(signal, 1000).length, 235)
   assert.equal(trimAudioPadding(new Float32Array(100), 1000).length, 100)
-  const { stretchSpeech, levelQwenSpeech, shortenQwenPauses, hasQwenSpeech, QWEN_PLAYBACK_RATE, QWEN_SPEECH_LEVEL_DBFS } = await import(pathToFileURL(join(temporary, 'narrationAudio.mjs')))
+  const { stretchSpeech, levelQwenSpeech, shortenQwenPauses, hasQwenSpeech, DEFAULT_NARRATION_RATE, narrationRates, QWEN_SPEECH_LEVEL_DBFS } = await import(pathToFileURL(join(temporary, 'narrationAudio.mjs')))
+  assert.equal(DEFAULT_NARRATION_RATE, 1.1)
+  assert(narrationRates.includes(DEFAULT_NARRATION_RATE))
+  assert.equal(Math.max(...narrationRates), 2)
   const sampleRate = 24_000
   const pitch = 145
   const tone = Float32Array.from({ length: sampleRate }, (_, i) => .1 * Math.sin(i * 2 * Math.PI * pitch / sampleRate))
@@ -177,7 +181,7 @@ try {
   naturalPause.set(tone, sampleRate * 1.125)
   assert.equal(shortenQwenPauses(naturalPause, sampleRate), naturalPause)
   assert.equal(stretchSpeech(tone, sampleRate, 1), tone)
-  for (const speed of [.75, QWEN_PLAYBACK_RATE, 1.15, 1.5, 2]) {
+  for (const speed of [.75, DEFAULT_NARRATION_RATE, 1.15, 1.5, 2]) {
     const stretched = stretchSpeech(tone, sampleRate, speed)
     assert.equal(stretched.length, Math.round(sampleRate / speed))
     let cycles = 0

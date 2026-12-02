@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { profileKey } from './accounts'
+import { DEFAULT_NARRATION_RATE, narrationRates } from './narrationAudio'
 
 export function usePreference<T extends string | number | boolean>(key: string, fallback: T, allowed?: readonly T[]) {
   const storageKey = profileKey(key)
@@ -17,4 +18,10 @@ export function usePreference<T extends string | number | boolean>(key: string, 
     catch { /* The preference still applies for this session. */ }
   }, [storageKey, value])
   return [value, setValue] as const
+}
+
+export function useNarrationRate(qwen: boolean) {
+  const general = usePreference<number>('rate', DEFAULT_NARRATION_RATE, narrationRates)
+  const qwenRate = usePreference<number>('qwen-rate', DEFAULT_NARRATION_RATE, narrationRates)
+  return qwen ? qwenRate : general
 }

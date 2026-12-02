@@ -42,7 +42,8 @@ export function stretchSpeech(input: Float32Array, sampleRate: number, speed: nu
 
 export const QWEN_SPEECH_LEVEL_DBFS = -24
 export const QWEN_NARRATION_WORDS_PER_MINUTE = 160
-export const QWEN_PLAYBACK_RATE = 1.05
+export const DEFAULT_NARRATION_RATE = 1.1
+export const narrationRates = [.75, .8, 1, DEFAULT_NARRATION_RATE, 1.15, 1.2, 1.3, 1.5, 1.75, 2]
 
 export function hasQwenSpeech(samples: Float32Array, sampleRate: number, wordCount: number) {
   if (!wordCount) return true

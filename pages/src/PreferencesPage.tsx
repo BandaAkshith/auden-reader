@@ -1,7 +1,7 @@
 import { ArrowLeft, BookOpen, Headphones, UserRound } from 'lucide-react'
 import { profile } from './accounts'
-import { usePreference } from './readerPreferences'
-import { QWEN_NARRATION_WORDS_PER_MINUTE } from './narrationAudio'
+import { useNarrationRate, usePreference } from './readerPreferences'
+import { narrationRates } from './narrationAudio'
 import { naturalVoiceChoices, type NaturalVoiceChoice } from './voiceCatalog'
 import { ProfileAppearance, type Constellation } from './ProfileAppearance'
 import { DEFAULT_QWEN_VOICE, onQwenCompanion, qwenVoices, voiceEngineLabels, voiceEngines, type QwenVoice } from './qwen'
@@ -9,7 +9,6 @@ import { DEFAULT_QWEN_VOICE, onQwenCompanion, qwenVoices, voiceEngineLabels, voi
 export const layouts = ['single', 'spread', 'scroll'] as const
 export const papers = ['match', 'parchment', 'white', 'night', 'contrast'] as const
 export const typefaces = ['literary', 'classic', 'system', 'clean'] as const
-export const readingRates = [.75, .8, 1, 1.15, 1.2, 1.3, 1.5, 1.75, 2]
 
 type PreferencesProps = {
   dark: boolean
@@ -29,7 +28,7 @@ export function PreferencesPage({ dark, setDark, logout, constellation, setConst
   const [engine, setEngine] = usePreference<typeof voiceEngines[number]>('playback-engine', onQwenCompanion() ? 'qwen' : 'auto', voiceEngines)
   const [voice, setVoice] = usePreference<NaturalVoiceChoice>('natural-voice', 'am_michael', Object.keys(naturalVoiceChoices) as NaturalVoiceChoice[])
   const [qwenVoice, setQwenVoice] = usePreference<QwenVoice>('qwen-voice', DEFAULT_QWEN_VOICE, qwenVoices)
-  const [rate, setRate] = usePreference<number>('rate', 1, readingRates)
+  const [rate, setRate] = useNarrationRate(engine === 'qwen')
   const [autoplay, setAutoplay] = usePreference<boolean>('playback-autoplay', true)
 
   return <section className="preferences-page">
@@ -54,8 +53,7 @@ export function PreferencesPage({ dark, setDark, logout, constellation, setConst
         <label>Voice engine <select value={engine} onChange={event => setEngine(event.target.value as typeof engine)}>{voiceEngines.map(value => <option key={value} value={value}>{voiceEngineLabels[value]}</option>)}</select></label>
         {engine === 'qwen' ? <label>Qwen voice <select value={qwenVoice} onChange={event => setQwenVoice(event.target.value as QwenVoice)}>{qwenVoices.map(value => <option key={value}>{value}</option>)}</select></label>
           : engine !== 'device' && <label>Kokoro voice <select value={voice} onChange={event => setVoice(event.target.value as NaturalVoiceChoice)}>{Object.entries(naturalVoiceChoices).map(([key, label]) => <option value={key} key={key}>{label}</option>)}</select></label>}
-        {engine === 'qwen' ? <p>Narration pace · {QWEN_NARRATION_WORDS_PER_MINUTE} words/min</p>
-          : <label>Speaking speed <select value={rate} onChange={event => setRate(Number(event.target.value))}>{readingRates.map(speed => <option key={speed} value={speed}>{speed}×</option>)}</select></label>}
+        <label>Speaking speed <select value={rate} onChange={event => setRate(Number(event.target.value))}>{narrationRates.map(speed => <option key={speed} value={speed}>{speed}×</option>)}</select></label>
         <label className="settings-check"><input type="checkbox" checked={autoplay} onChange={event => setAutoplay(event.target.checked)} /> Autoplay</label>
         <label className="settings-check"><input type="checkbox" checked={follow} onChange={event => setFollow(event.target.checked)} /> Follow narration</label>
       </div>
