@@ -45,6 +45,14 @@ export const QWEN_NARRATION_WORDS_PER_MINUTE = 160
 export const DEFAULT_NARRATION_RATE = 1.1
 export const narrationRates = [.75, .8, 1, DEFAULT_NARRATION_RATE, 1.15, 1.2, 1.3, 1.5, 1.75, 2]
 
+export function qwenClipTempo(seconds: number, wordCount: number) {
+  // Short exclamations and titles do not have a reliable words-per-minute pace.
+  if (wordCount < 8) return 1
+  const ratio = seconds * QWEN_NARRATION_WORDS_PER_MINUTE / (60 * wordCount)
+  if (ratio < .55 || Math.abs(ratio - 1) <= .04) return 1
+  return Math.max(.72, Math.min(1.6, ratio))
+}
+
 export function hasQwenSpeech(samples: Float32Array, sampleRate: number, wordCount: number) {
   if (!wordCount) return true
   const frameSize = Math.max(1, Math.round(sampleRate * .02))

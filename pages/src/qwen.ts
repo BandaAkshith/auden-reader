@@ -1,4 +1,6 @@
 import { VOICE_PROFILES } from './voiceCatalog'
+import { looksLikeHeading } from './chapters'
+import { wordRanges } from './wordTiming'
 
 export const voiceEngines = ['auto', 'natural', 'qwen', 'device'] as const
 export const voiceEngineLabels = { auto: 'Automatic', natural: 'Kokoro', qwen: 'Qwen3-TTS (local)', device: 'Device speech' } as const
@@ -65,6 +67,10 @@ export async function qwenAlignmentLogits(samples: Float32Array, signal: AbortSi
 }
 
 export const QWEN_DIRECTION = 'plain'
+
+export function isStandaloneQwenText(text: string) {
+  return looksLikeHeading(text) || (/[!！][”’"']?$/.test(text) && wordRanges(text).length <= 3)
+}
 
 async function renderRequest(path: string, payload: object, signal: AbortSignal) {
   const request = () => bridge(path, {

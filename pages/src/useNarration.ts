@@ -3,8 +3,8 @@ import { batchUtterances, FIRST_BATCH_SIZE, makeClip, narrationBatch, nextReadab
 import { profileKey } from './accounts'
 import { useNarrationRate, usePreference } from './readerPreferences'
 import { naturalSpeaker, naturalVoiceChoices, type NaturalVoice, type NaturalVoiceChoice } from './voiceCatalog'
-import { createQwenRenderQueue, DEFAULT_QWEN_VOICE, onQwenCompanion, permitsDeviceSpeech, QWEN_BUFFER_SECONDS, QWEN_DIRECTION, QWEN_READY_CLIPS, QWEN_UTTERANCE_CHARACTERS, qwenVoices, voiceEngines, waitForQwen, type QwenVoice } from './qwen'
-import { hasQwenSpeech, levelQwenSpeech, shortenQwenPauses, stretchSpeech } from './narrationAudio'
+import { createQwenRenderQueue, DEFAULT_QWEN_VOICE, isStandaloneQwenText, onQwenCompanion, permitsDeviceSpeech, QWEN_BUFFER_SECONDS, QWEN_DIRECTION, QWEN_READY_CLIPS, QWEN_UTTERANCE_CHARACTERS, qwenVoices, voiceEngines, waitForQwen, type QwenVoice } from './qwen'
+import { hasQwenSpeech, levelQwenSpeech, qwenClipTempo, shortenQwenPauses, stretchSpeech } from './narrationAudio'
 import { createWordAligner, hasUnspokenSentence, utteranceWords } from './wordAlignment'
 import { wordAt, wordRanges, type TimedWord } from './wordTiming'
 import { findPreparedClip, readNarrationProgress, readPreparedClip, savePreparedClip, type NarrationProgress } from './library'
@@ -84,6 +84,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
   const audio = useRef<PlayingAudio | null>(null)
   const scheduled = useRef<ScheduledAudio | null>(null)
   const stretched = useRef(new WeakMap<AudioBuffer, { rate: number; buffer: AudioBuffer }>())
+  const clipTempos = useRef(new WeakMap<AudioBuffer, number>())
   const workers = useRef<[Worker | null, Worker | null]>([null, null])
   const parallelFailed = useRef(false)
   const warm = useRef<Promise<void> | null>(null)
@@ -160,7 +161,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
         sound.progress(heardAt < sound.start ? -1 : sound.offset + (heardAt - sound.start) * sound.speed)
         if (timestamp - lastClock >= 160) {
           lastClock = timestamp
-          setClock({ elapsed: elapsed(), duration: sound.buffer.duration })
+          setClipClock(elapsed(), sound.buffer)
         }
       }
       frame = requestAnimationFrame(tick)
@@ -348,8 +349,22 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
     }
   }
 
+  function clipTempo(buffer: AudioBuffer) {
+    return clipTempos.current.get(buffer) ?? 1
+  }
+
+  function clipDuration(buffer: AudioBuffer) {
+    return buffer.duration / clipTempo(buffer)
+  }
+
+  function setClipClock(offset: number, buffer: AudioBuffer) {
+    setClock({ elapsed: offset / clipTempo(buffer), duration: clipDuration(buffer) })
+  }
+
   function atSpeed(original: AudioBuffer) {
-    const rate = config.current.rate
+    // Render the correction and the user's speed together, so playback applies
+    // one pitch-preserving stretch and alignment stays in source time.
+    const rate = clipTempo(original) * config.current.rate
     if (rate === 1) return original
     const cached = stretched.current.get(original)
     if (cached?.rate === rate) return cached.buffer
@@ -382,7 +397,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
     }
     source.current = node
     if (!prepared) node.start(sound.start, sound.offset / sound.speed)
-    setClock({ elapsed: sound.offset, duration: sound.buffer.duration })
+    setClipClock(sound.offset, sound.buffer)
     setSpeaker('natural')
     setPlayingVoice(sound.voice)
     setState('playing')
@@ -533,6 +548,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
             buffer.getChannelData(0).set(Float32Array.from(saved.pcm, value => value / 32768))
             if (!hasQwenSpeech(buffer.getChannelData(0), saved.rate, wordRanges(saved.clip.text).length))
               throw new Error('Saved audio is incomplete here. Use Listen to generate this passage again.')
+            clipTempos.current.set(buffer, qwenClipTempo(buffer.duration, wordRanges(saved.clip.text).length))
             job.words = saved.words
             return buffer
           }
@@ -563,7 +579,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
             elapsedAudio += samples.length / sampleRate
           }
           if (renderQwen) {
-            const utterances = batchUtterances(sentences, QWEN_UTTERANCE_CHARACTERS, () => QWEN_DIRECTION)
+            const utterances = batchUtterances(sentences, QWEN_UTTERANCE_CHARACTERS, () => QWEN_DIRECTION, isStandaloneQwenText)
             const waves = await renderQwen(utterances.map(({ text, direction }) => ({ text, direction })), chosenQwen, visible)
             if (!stillHere()) return null
             const decoded = await Promise.all(waves.map(wav => ctx.decodeAudioData(wav)))
@@ -629,6 +645,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
             channel.set(samples, offset)
             offset += samples.length
           }
+          if (qwen) clipTempos.current.set(buffer, qwenClipTempo(buffer.duration, wordRanges(sentences.join(' ')).length))
           if (prepareOnly) await Promise.all(alignments)
           if (cacheKey && !prepareOnly) void Promise.all(alignments).then(() => {
             if (!stillHere() || !job.words.length) return
@@ -675,7 +692,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
     }
 
     function refillRolling(seconds: number) {
-      const position = rollingPosition + seconds
+      const position = rollingPosition + (audio.current ? seconds / clipTempo(audio.current.buffer) : 0)
       const { end } = rollingWindow(position, config.current.rate)
       let readyUntil = rollingPosition + rollingCurrentSeconds
       let next = nextClip(current.next)
@@ -688,7 +705,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
         if (!next || !sameClip(next, item.clip)) break
         retained++
         pending ||= !item.result
-        if (!pending) readyUntil += item.result!.duration
+        if (!pending) readyUntil += clipDuration(item.result!)
         next = nextClip(item.clip.next)
       }
       bufferQueue.length = retained
@@ -728,7 +745,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
       bufferQueue = bufferQueue.filter(item => planned.some(clip => sameClip(item.clip, clip)))
       updateBuffer()
       scheduleNext()
-      const secondsReady = bufferQueue.reduce((seconds, job) => seconds + (job.result?.duration ?? 0), 0)
+      const secondsReady = bufferQueue.reduce((seconds, job) => seconds + (job.result ? clipDuration(job.result) : 0), 0)
       if (!config.current.autoplay || bufferQueue.length >= target || (qwen && secondsReady >= QWEN_BUFFER_SECONDS * config.current.rate)) return
       const parallel = !qwen && !automatic && !parallelFailed.current && canRenderInParallel()
       for (const lane of qwenStreaming ? [0, 1, 2] as const : parallel ? [0, 1] as const : [0] as const) {
@@ -842,7 +859,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
         let prior: TimedWord | undefined
         let priorSentence: Clip | undefined
         const parts = 'parts' in clip ? clip.parts : [clip]
-        if (rolling) rollingCurrentSeconds = buffer.duration
+        if (rolling) rollingCurrentSeconds = clipDuration(buffer)
         let lastRollingSecond = -1
         audio.current = { buffer, voice, offset: startOffset, start: 0, speed: 1, ended: () => complete(clip, job), schedule: prefetch, progress: seconds => {
           if (rolling && Math.floor(seconds) !== lastRollingSecond) {
@@ -896,10 +913,10 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
           } else if (ready) {
             stopSource()
             if (rolling) {
-              rollingPosition += buffer.duration
+              rollingPosition += clipDuration(buffer)
               for (const item of bufferQueue) {
                 if (item === ready) break
-                rollingPosition += item.result?.duration ?? 0
+                if (item.result) rollingPosition += clipDuration(item.result)
               }
               rollingHistory = []
             }
@@ -930,7 +947,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
           })
         }
         pauseStep = () => { if (audio.current) audio.current.offset = elapsed(); stopSource() }
-        setClock({ elapsed: 0, duration: buffer.duration })
+        setClipClock(0, buffer)
         updateBuffer()
         if (prepared) startBuffer(0, prepared)
         else if (!paused) resumeStep()
@@ -959,13 +976,13 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
           let limit: number
           const deadline = new Promise<null>(resolve => { limit = window.setTimeout(() => resolve(null), 8000) })
           let next = nextClip(clip.next)
-          let runway = buffer.duration
+          let runway = clipDuration(buffer)
           for (let count = 0; count < 2 && next && runway < 8 && stillHere() && config.current.autoplay; count++) {
             const upcoming = bufferQueue.find(item => next && sameClip(item.clip, next))
             if (!upcoming) break
             const buffer = upcoming.result ?? await Promise.race([upcoming.promise, deadline])
             if (!buffer) break
-            runway += buffer.duration
+            runway += clipDuration(buffer)
             next = nextClip(upcoming.clip.next)
           }
           window.clearTimeout(limit)
@@ -1118,7 +1135,7 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
               }
               if (!stillHere()) return
               if (!buffer) throw new Error(job.error || 'Audio could not be rendered.')
-              ready += buffer.duration
+              ready += clipDuration(buffer)
               jobs.push(job)
               publishRolling(true, ready)
               if (ready >= ROLLING_START_SECONDS) {
@@ -1179,9 +1196,10 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
 
   function seek(seconds: number) {
     if (!audio.current) return
-    const offset = Math.max(0, Math.min(audio.current.buffer.duration - .02, seconds))
+    const { buffer } = audio.current
+    const offset = Math.max(0, Math.min(buffer.duration - .02, seconds * clipTempo(buffer)))
     if (state === 'playing') startBuffer(offset)
-    else { audio.current.offset = offset; setClock({ elapsed: offset, duration: audio.current.buffer.duration }) }
+    else { audio.current.offset = offset; setClipClock(offset, buffer) }
   }
 
   const supported = (engine !== 'device' && Boolean(window.AudioContext)) || (permitsDeviceSpeech(engine) && Boolean(synth))

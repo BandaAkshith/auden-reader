@@ -43,9 +43,9 @@ Tap a word to start there. Kokoro starts with a short generated opener and uses 
 
 Choose **Deep Voice**, **Bass Voice**, or **Manly Voice** in Audio settings. A voice change leaves the currently playing and buffered audio intact and applies to newly generated batches. **Prepare Kokoro** loads its model before playback.
 
-The Speed control defaults to 1.1× and goes up to 2×. Kokoro and Qwen change speed for the current audio and buffered clips while preserving pitch. Qwen shortens excess internal silence, and word highlights follow the chosen playback rate. All three Qwen profiles use the same −24 dBFS active-speech RMS target, with smoothed gain changes to keep phrases close in level.
+The Speed control defaults to 1.1× and goes up to 2×. Kokoro and Qwen change speed for the current audio and buffered clips while preserving pitch. Qwen shortens excess internal silence and corrects large pace differences between clips toward a common baseline. It applies that correction together with the selected speed, and word highlights follow the finished playback. All three Qwen profiles use the same −24 dBFS active-speech RMS target, with smoothed gain changes to keep phrases close in level.
 
-Auden uses the same delivery settings for dialogue and prose. Kokoro still recognizes “chu chu” near train references and “tuk tuk” near door knocks. The original text stays visible in the reader. If Qwen returns silent audio or local word alignment detects a missing sentence, Auden checks or regenerates the passage before advancing.
+Auden uses the same delivery settings for dialogue and prose. Qwen renders chapter headings and brief exclamations separately from nearby prose, then joins the audio in order. Kokoro still recognizes “chu chu” near train references and “tuk tuk” near door knocks. The original text stays visible in the reader. If Qwen returns silent audio or local word alignment detects a missing sentence, Auden checks or regenerates the passage before advancing.
 
 ## Qwen3-TTS on Apple Silicon
 

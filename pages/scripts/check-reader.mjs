@@ -17,7 +17,7 @@ try {
 
   const { paginate, bookStructure } = await import(pathToFileURL(join(temporary, 'readingLayout.mjs')))
   const { makeClip, nextReadable, narrationBatch, batchUtterances, positionInClip, spokenText, trimAudioPadding, FIRST_BATCH_SIZE, SUBSEQUENT_BATCH_SIZE, TARGET_READY_BUFFER_BATCHES } = await import(pathToFileURL(join(temporary, 'playbackClips.mjs')))
-  const { createQwenRenderQueue, DEFAULT_QWEN_VOICE, permitsDeviceSpeech, QWEN_UTTERANCE_CHARACTERS, QWEN_DIRECTION, qwenVoices, voiceEngines } = await import(pathToFileURL(join(temporary, 'qwen.mjs')))
+  const { createQwenRenderQueue, DEFAULT_QWEN_VOICE, isStandaloneQwenText, permitsDeviceSpeech, QWEN_UTTERANCE_CHARACTERS, QWEN_DIRECTION, qwenVoices, voiceEngines } = await import(pathToFileURL(join(temporary, 'qwen.mjs')))
   const { ROLLING_START_SECONDS, rollingWindow } = await import(pathToFileURL(join(temporary, 'rollingNarration.mjs')))
   assert.equal(ROLLING_START_SECONDS, 30)
   assert.deepEqual(rollingWindow(0), { end: 90, discardThrough: 0 })
@@ -119,6 +119,11 @@ try {
   }
   assert.equal(rebuiltOpening, longSentence)
   assert.deepEqual(batchUtterances(Array(10).fill('The lamp glowed.'), QWEN_UTTERANCE_CHARACTERS, () => QWEN_DIRECTION).map(item => item.ranges.length), [10])
+  const chapterAudio = batchUtterances(['Chapter 214: Land of Hope', 'Choo-choo!',
+    'A train whistle resounded.', 'The train stopped.'], QWEN_UTTERANCE_CHARACTERS, () => QWEN_DIRECTION, isStandaloneQwenText)
+  assert.deepEqual(chapterAudio.map(item => item.text), ['Chapter 214: Land of Hope', 'Choo-choo!',
+    'A train whistle resounded. The train stopped.'])
+  assert.deepEqual(chapterAudio.map(item => item.ranges.map(range => range.part)), [[0], [1], [2, 3]])
   assert.equal(narrationBatch(book, opening.next, skipTitle, 8).sentences, 3)
   const utterances = batchUtterances(opening.parts.map(part => part.text), 220, () => QWEN_DIRECTION)
   assert(utterances.every(item => item.text.length <= 220))
@@ -153,10 +158,16 @@ try {
   signal.fill(.5, 350, 450)
   assert.equal(trimAudioPadding(signal, 1000).length, 235)
   assert.equal(trimAudioPadding(new Float32Array(100), 1000).length, 100)
-  const { stretchSpeech, levelQwenSpeech, shortenQwenPauses, hasQwenSpeech, DEFAULT_NARRATION_RATE, narrationRates, QWEN_SPEECH_LEVEL_DBFS } = await import(pathToFileURL(join(temporary, 'narrationAudio.mjs')))
+  const { stretchSpeech, levelQwenSpeech, shortenQwenPauses, hasQwenSpeech, qwenClipTempo, DEFAULT_NARRATION_RATE, narrationRates, QWEN_SPEECH_LEVEL_DBFS } = await import(pathToFileURL(join(temporary, 'narrationAudio.mjs')))
   assert.equal(DEFAULT_NARRATION_RATE, 1.1)
   assert(narrationRates.includes(DEFAULT_NARRATION_RATE))
   assert.equal(Math.max(...narrationRates), 2)
+  const openingPace = 9.92 / qwenClipTempo(9.92, 37)
+  const nextPace = 19.52 / qwenClipTempo(19.52, 39)
+  assert(Math.abs(openingPace - nextPace) < 1)
+  assert.equal(qwenClipTempo(2, 40), 1, 'Do not stretch a suspiciously short render')
+  assert.equal(qwenClipTempo(2, 2), 1, 'Keep short exclamations natural')
+  assert.equal(qwenClipTempo(30, 20), 1.6)
   const sampleRate = 24_000
   const pitch = 145
   const tone = Float32Array.from({ length: sampleRate }, (_, i) => .1 * Math.sin(i * 2 * Math.PI * pitch / sampleRate))
@@ -181,7 +192,7 @@ try {
   naturalPause.set(tone, sampleRate * 1.125)
   assert.equal(shortenQwenPauses(naturalPause, sampleRate), naturalPause)
   assert.equal(stretchSpeech(tone, sampleRate, 1), tone)
-  for (const speed of [.75, DEFAULT_NARRATION_RATE, 1.15, 1.5, 2]) {
+  for (const speed of [.75, DEFAULT_NARRATION_RATE, 1.15, 1.5, qwenClipTempo(19.52, 39) * 2, 2]) {
     const stretched = stretchSpeech(tone, sampleRate, speed)
     assert.equal(stretched.length, Math.round(sampleRate / speed))
     let cycles = 0
