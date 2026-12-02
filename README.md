@@ -43,7 +43,7 @@ Tap a word to start there. Kokoro starts with a short generated opener and uses 
 
 Choose **Deep Voice**, **Bass Voice**, or **Manly Voice** in Audio settings. A voice change leaves the currently playing and buffered audio intact and applies to newly generated batches. **Prepare Kokoro** loads its model before playback.
 
-Changing the playback speed for Kokoro adjusts the audio already playing and the decoded batches, so the player keeps its buffer. Qwen uses a fixed delivery with a 160 words-per-minute pace target. It shortens excess internal silence, then applies a small pitch-preserving correction to the whole utterance if needed. Word highlights are aligned to the finished audio. All three Qwen profiles use the same −24 dBFS active-speech RMS target, with smoothed gain changes to keep phrases close in level.
+Changing the playback speed for Kokoro adjusts the audio already playing and the decoded batches, so the player keeps its buffer. Qwen uses a fixed delivery that targets about 168 words per minute in the player. It shortens excess internal silence, then applies a small pitch-preserving correction to the whole utterance if needed. Word highlights are aligned to the finished audio and follow the playback rate. All three Qwen profiles use the same −24 dBFS active-speech RMS target, with smoothed gain changes to keep phrases close in level.
 
 Kokoro adjusts delivery for explicit dialogue cues such as “she whispered” or “he shouted.” It also recognizes “chu chu” near train references and “tuk tuk” near door knocks. Qwen keeps a neutral delivery throughout. The original text stays visible in the reader.
 

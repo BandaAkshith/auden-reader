@@ -156,7 +156,7 @@ try {
   signal.fill(.5, 350, 450)
   assert.equal(trimAudioPadding(signal, 1000).length, 235)
   assert.equal(trimAudioPadding(new Float32Array(100), 1000).length, 100)
-  const { stretchSpeech, levelQwenSpeech, matchQwenPace, QWEN_SPEECH_LEVEL_DBFS } = await import(pathToFileURL(join(temporary, 'narrationAudio.mjs')))
+  const { stretchSpeech, levelQwenSpeech, matchQwenPace, QWEN_PLAYBACK_RATE, QWEN_SPEECH_LEVEL_DBFS } = await import(pathToFileURL(join(temporary, 'narrationAudio.mjs')))
   const sampleRate = 24_000
   const pitch = 145
   const tone = Float32Array.from({ length: sampleRate }, (_, i) => .1 * Math.sin(i * 2 * Math.PI * pitch / sampleRate))
@@ -182,7 +182,7 @@ try {
   assert.equal(matchQwenPace(naturalPause, sampleRate, 'She turned back. The rain fell.'), naturalPause)
   assert.equal(matchQwenPace(tone, sampleRate, '...'), tone)
   assert.equal(stretchSpeech(tone, sampleRate, 1), tone)
-  for (const speed of [.75, 1.15, 1.5, 2]) {
+  for (const speed of [.75, QWEN_PLAYBACK_RATE, 1.15, 1.5, 2]) {
     const stretched = stretchSpeech(tone, sampleRate, speed)
     assert.equal(stretched.length, Math.round(sampleRate / speed))
     let cycles = 0

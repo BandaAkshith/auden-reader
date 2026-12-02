@@ -44,6 +44,7 @@ export function stretchSpeech(input: Float32Array, sampleRate: number, speed: nu
 
 export const QWEN_SPEECH_LEVEL_DBFS = -24
 export const QWEN_NARRATION_WORDS_PER_MINUTE = 160
+export const QWEN_PLAYBACK_RATE = 1.05
 
 export function matchQwenPace(samples: Float32Array, sampleRate: number, text: string) {
   const words = wordRanges(text).length
