@@ -4,7 +4,7 @@ import { profileKey } from './accounts'
 import { usePreference } from './readerPreferences'
 import { naturalSpeaker, naturalVoiceChoices, type NaturalVoice, type NaturalVoiceChoice } from './voiceCatalog'
 import { createQwenRenderQueue, DEFAULT_QWEN_VOICE, onQwenCompanion, permitsDeviceSpeech, QWEN_BUFFER_SECONDS, QWEN_DIRECTION, QWEN_READY_CLIPS, QWEN_UTTERANCE_CHARACTERS, qwenVoices, voiceEngines, waitForQwen, type QwenVoice } from './qwen'
-import { levelQwenSpeech, matchQwenPace, paceAlignedQwenSentences, stretchSpeech } from './narrationAudio'
+import { levelQwenSpeech, matchQwenPace, stretchSpeech } from './narrationAudio'
 import { createWordAligner, utteranceWords } from './wordAlignment'
 import { wordAt, wordRanges, type TimedWord } from './wordTiming'
 import { findPreparedClip, readNarrationProgress, readPreparedClip, savePreparedClip, type NarrationProgress } from './library'
@@ -535,11 +535,8 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
           const alignments: Promise<void>[] = []
           let sampleRate = 0
           let elapsedAudio = 0
-          function add(samples: Float32Array, ranges: Parameters<typeof utteranceWords>[2], pacedWords?: TimedWord[]) {
-            if (pacedWords) {
-              job.words.push(...pacedWords.map(word => ({ ...word, start: word.start + elapsedAudio, end: word.end + elapsedAudio })))
-            }
-            if (!pacedWords && !preview && stillHere()) {
+          function add(samples: Float32Array, ranges: Parameters<typeof utteranceWords>[2]) {
+            if (!preview && stillHere()) {
               aligner.current ??= createWordAligner()
               alignments.push(aligner.current.align(samples, sampleRate, utteranceWords(original, sentences, ranges), elapsedAudio, qwenNativeAlignment).then(words => {
                 if (!stillHere() || !words.length) return
@@ -558,19 +555,9 @@ export function useNarration(passages: string[], onPosition: (point: Position) =
             for (const [index, item] of utterances.entries()) {
               sampleRate = decoded[index].sampleRate
               const trimmed = trimAudioPadding(decoded[index].getChannelData(0), sampleRate)
-              let paced: ReturnType<typeof paceAlignedQwenSentences>
-              if (!preview && qwenNativeAlignment && item.ranges.length > 1 && aligner.current) {
-                let limit: number
-                const alignment = aligner.current.align(trimmed, sampleRate, utteranceWords(original, sentences, item.ranges), 0, true)
-                const words = await Promise.race([alignment, new Promise<TimedWord[]>(resolve => { limit = window.setTimeout(() => resolve([]), 2200) })])
-                window.clearTimeout(limit)
-                if (!stillHere()) return null
-                paced = paceAlignedQwenSentences(trimmed, sampleRate,
-                  item.ranges.map(({ part, from, to }) => ({ part, text: sentences[part].slice(from, to) })), words)
-              }
-              const samples = paced?.audio ?? matchQwenPace(trimmed, sampleRate, item.text)
-              add(samples, item.ranges, paced?.words)
+              const samples = matchQwenPace(trimmed, sampleRate, item.text)
               levelQwenSpeech(samples, sampleRate)
+              add(samples, item.ranges)
             }
           } else {
             for (const item of batchUtterances(sentences, 220, deliveryFor)) {

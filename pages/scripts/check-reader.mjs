@@ -156,25 +156,30 @@ try {
   signal.fill(.5, 350, 450)
   assert.equal(trimAudioPadding(signal, 1000).length, 235)
   assert.equal(trimAudioPadding(new Float32Array(100), 1000).length, 100)
-  const { stretchSpeech, levelQwenSpeech, matchQwenPace, paceAlignedQwenSentences, QWEN_SPEECH_LEVEL_DBFS } = await import(pathToFileURL(join(temporary, 'narrationAudio.mjs')))
+  const { stretchSpeech, levelQwenSpeech, matchQwenPace, QWEN_SPEECH_LEVEL_DBFS } = await import(pathToFileURL(join(temporary, 'narrationAudio.mjs')))
   const sampleRate = 24_000
   const pitch = 145
   const tone = Float32Array.from({ length: sampleRate }, (_, i) => .1 * Math.sin(i * 2 * Math.PI * pitch / sampleRate))
   const slowClip = Float32Array.from({ length: sampleRate * 6 }, (_, i) => tone[i % tone.length])
   const matched = matchQwenPace(slowClip, sampleRate, 'The station was quiet as Mara walked through the door.')
-  assert.equal(matched.length, Math.round(slowClip.length / 1.12))
+  assert.equal(matched.length, Math.round(slowClip.length / 1.08))
   const withLongPause = new Float32Array(sampleRate * 5)
   withLongPause.set(tone)
   withLongPause.set(tone, sampleRate * 4)
   const shortened = matchQwenPace(withLongPause, sampleRate, 'The station was quiet as Mara walked through the door.')
-  assert.equal(shortened.length / sampleRate, 3.75)
-  const pair = new Float32Array(sampleRate * 3.85).fill(.05)
-  const pairSentences = [{ part: 0, text: 'The rain began to fall.' }, { part: 1, text: 'The road was still empty.' }]
-  const pairWords = [{ part: 0, from: 18, to: 22, start: 1.8, end: 2.0 },
-    { part: 1, from: 0, to: 3, start: 2.1, end: 2.3 }]
-  const pacedPair = paceAlignedQwenSentences(pair, sampleRate, pairSentences, pairWords)
-  assert.equal(pacedPair.audio.length / sampleRate, 3.75)
-  assert(pacedPair.words[0].end < 1.875 && pacedPair.words[1].start > 1.875)
+  assert(shortened.length / sampleRate < 2.24)
+  // Repeated gaps must be shortened even if the utterance was already fast.
+  const burst = tone.subarray(0, sampleRate * .25)
+  const choppy = new Float32Array(sampleRate * 1.25)
+  choppy.set(burst)
+  choppy.set(burst, sampleRate * .5)
+  choppy.set(burst, sampleRate)
+  const flowed = matchQwenPace(choppy, sampleRate, 'She turned back. The rain fell.')
+  assert(flowed.length / sampleRate < 1.12)
+  const naturalPause = new Float32Array(sampleRate * 2.125)
+  naturalPause.set(tone)
+  naturalPause.set(tone, sampleRate * 1.125)
+  assert.equal(matchQwenPace(naturalPause, sampleRate, 'She turned back. The rain fell.'), naturalPause)
   assert.equal(matchQwenPace(tone, sampleRate, '...'), tone)
   assert.equal(stretchSpeech(tone, sampleRate, 1), tone)
   for (const speed of [.75, 1.15, 1.5, 2]) {
@@ -196,6 +201,11 @@ try {
     assert(Math.abs(level - QWEN_SPEECH_LEVEL_DBFS) < .01, 'Different clips must reach the same fixed speech level')
     assert.equal(clip.length, source.length, 'Leveling must preserve timing')
     assert(clip.subarray(sampleRate * 3).every(sample => sample === 0), 'Leveling must preserve pauses')
+    const phraseLevels = amplitudes.map((_, phrase) => {
+      const centre = clip.subarray(phrase * sampleRate + frameSize * 6, phrase * sampleRate + frameSize * 14)
+      return 10 * Math.log10(centre.reduce((sum, sample) => sum + sample ** 2, 0) / centre.length)
+    })
+    assert(Math.max(...phraseLevels) - Math.min(...phraseLevels) < 2, 'Steady phrases should stay close to the same level')
     assert(clip.every(value => Math.abs(value) < .961))
     for (let index = frameSize; index < sampleRate * 3; index += frameSize) {
       if (Math.min(Math.abs(source[index]), Math.abs(source[index - 1])) < .002) continue

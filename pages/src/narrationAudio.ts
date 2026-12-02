@@ -1,4 +1,4 @@
-import { wordRanges, type TimedWord } from './wordTiming'
+import { wordRanges } from './wordTiming'
 
 // Overlap nearby matching portions of speech so the clip's length changes
 // without shifting the pitch of the narrator.
@@ -49,84 +49,35 @@ export function matchQwenPace(samples: Float32Array, sampleRate: number, text: s
   const words = wordRanges(text).length
   if (!words) return samples
   const targetSeconds = Math.max(.75, words * 60 / QWEN_NARRATION_WORDS_PER_MINUTE)
-  const trimmed = shortenQwenPauses(samples, sampleRate, targetSeconds)
-  return paceToDuration(trimmed, sampleRate, targetSeconds)
+  const trimmed = shortenQwenPauses(samples, sampleRate)
+  const ratio = trimmed.length / sampleRate / targetSeconds
+  // Apply one small correction to the entire utterance, independent of alignment.
+  if (ratio < .92) return stretchSpeech(trimmed, sampleRate, .97)
+  if (ratio > 1.08) return stretchSpeech(trimmed, sampleRate, 1.08)
+  return trimmed
 }
 
-function paceToDuration(samples: Float32Array, sampleRate: number, seconds: number) {
-  const ratio = samples.length / sampleRate / seconds
-  // Aiming at the benchmark must not make the voice lurch between clips.
-  if (Math.abs(ratio - 1) < .03) return samples
-  return stretchSpeech(samples, sampleRate, Math.max(.95, Math.min(1.12, ratio)))
-}
-
-export function paceAlignedQwenSentences(samples: Float32Array, rate: number,
-  sentences: { part: number; text: string }[], words: TimedWord[]) {
-  if (sentences.length < 2) return
-  const bySentence = sentences.map(({ part }) => words.filter(word => word.part === part))
-  const boundaries = [0]
-  for (let index = 1; index < sentences.length; index++) {
-    const previous = bySentence[index - 1].at(-1)
-    const upcoming = bySentence[index][0]
-    if (!previous || !upcoming || previous.end > upcoming.start || upcoming.start - previous.end > .8) return
-    const boundary = Math.round(rate * (previous.end + upcoming.start) / 2)
-    if (boundary <= boundaries.at(-1)! || boundary >= samples.length) return
-    boundaries.push(boundary)
-  }
-  boundaries.push(samples.length)
-  const chunks: Float32Array[] = []
-  const adjusted: TimedWord[] = []
-  let size = 0
-  for (const [index, { text }] of sentences.entries()) {
-    const start = boundaries[index]
-    const original = samples.subarray(start, boundaries[index + 1])
-    const seconds = Math.max(.75, wordRanges(text).length * 60 / QWEN_NARRATION_WORDS_PER_MINUTE)
-    const paced = paceToDuration(original, rate, seconds)
-    if (paced !== original) {
-      // Preserve the waveform at sentence joins, where breaths and quiet
-      // consonants can sit very close to the acoustic boundary.
-      const edge = Math.min(Math.round(rate * .015), Math.floor(paced.length / 2), Math.floor(original.length / 2))
-      for (let i = 0; i < edge; i++) {
-        const mix = i / edge
-        paced[i] = paced[i] * mix + original[i] * (1 - mix)
-        paced[paced.length - i - 1] = paced[paced.length - i - 1] * mix + original[original.length - i - 1] * (1 - mix)
-      }
-    }
-    const map = (time: number) => (size + (time * rate - start) * paced.length / original.length) / rate
-    adjusted.push(...bySentence[index].map(word => ({ ...word, start: map(word.start), end: map(word.end) })))
-    chunks.push(paced)
-    size += paced.length
-  }
-  const audio = new Float32Array(size)
-  let offset = 0
-  for (const chunk of chunks) {
-    audio.set(chunk, offset)
-    offset += chunk.length
-  }
-  return { audio, words: adjusted }
-}
-
-function shortenQwenPauses(samples: Float32Array, sampleRate: number, targetSeconds: number) {
-  let remaining = Math.floor(samples.length - sampleRate * targetSeconds)
-  if (remaining <= 0) return samples
+function shortenQwenPauses(samples: Float32Array, sampleRate: number) {
   const step = Math.max(1, Math.round(sampleRate * .01))
-  const minimumPause = Math.round(sampleRate * .4)
-  const retainedPause = Math.round(sampleRate * .27)
+  const minimumPause = Math.round(sampleRate * .22)
+  const retainedPause = Math.round(sampleRate * .16)
   const fade = Math.max(1, Math.round(sampleRate * .005))
+  let speechPeak = 0
+  for (const value of samples) speechPeak = Math.max(speechPeak, Math.abs(value))
+  const quietThreshold = Math.min(.006, speechPeak * .025)
   const removals: [number, number][] = []
   let quietFrom = -1
-  for (let from = 0; from < samples.length && remaining > 0; from += step) {
+  for (let from = 0; from < samples.length; from += step) {
     const end = Math.min(samples.length, from + step)
     let peak = 0
     for (let i = from; i < end; i++) peak = Math.max(peak, Math.abs(samples[i]))
-    if (peak < .012) {
+    if (peak < quietThreshold) {
       if (quietFrom === -1) quietFrom = from
     } else if (quietFrom >= 0) {
       if (quietFrom > 0 && from - quietFrom >= minimumPause) {
-        const count = Math.min(remaining, from - quietFrom - retainedPause)
+        const count = from - quietFrom - retainedPause
         const middle = Math.floor((quietFrom + from - count) / 2)
         removals.push([middle, middle + count])
-        remaining -= count
       }
       quietFrom = -1
     }
@@ -193,7 +144,7 @@ export function levelQwenSpeech(samples: Float32Array, sampleRate: number) {
       power += energy[neighbour] * weight
       count += counts[neighbour] * weight
     }
-    return count ? Math.max(.45, Math.min(2.2, (speechRms / Math.sqrt(power / count)) ** .8)) : 1
+    return count ? Math.max(.16, Math.min(6, (speechRms / Math.sqrt(power / count)) ** .95)) : 1
   })
 
   let leveledEnergy = 0
